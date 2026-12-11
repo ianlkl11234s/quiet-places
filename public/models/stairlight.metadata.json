@@ -2,7 +2,7 @@
   "artifactPhase": "p2-baked-pbr-and-diffuse-indirect",
   "sourceScene": "Stairlight_Study",
   "glb": "stairlight.glb",
-  "sha256": "c9a8d701822b91a15c6354eaf5a2f60581e507de33c4de899898e53db847e378",
+  "sha256": "85a94cc2e0904ee7c17bfcad19395f818be478a2ccb5ed0cdc65d7776b2861e2",
   "triangles": 38404,
   "sourceTriangles": 38404,
   "sourceObjects": 169,

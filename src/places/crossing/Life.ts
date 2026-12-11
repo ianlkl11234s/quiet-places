@@ -158,7 +158,10 @@ export function createCrossingLife(options:CrossingLifeOptions={}):CrossingLife{
  const schools:School[]=[0,1].map(()=>({goal:new THREE.Vector3(),centroid:new THREE.Vector3(),velocity:new THREE.Vector3(),route:null,routeIndex:0,lastRoute:-1,roamLeft:2,goalUntil:0,
   nextDash:14+random()*14,dashUntil:0,startleUntil:0,startle:null as THREE.Vector3|null}));
  const hitSolid=(p:THREE.Vector3,r:number,normal?:THREE.Vector3,from?:THREE.Vector3):boolean=>{
-  for(const b of obstacles)if(inside(p,b,r)){if(normal)normal.copy(from??p).sub(closest(from??p,b));return true;}
+  for(const b of obstacles)if(inside(p,b,r)){
+   if(normal){const ref=from??p;normal.set(ref.x-THREE.MathUtils.clamp(ref.x,b.min[0],b.max[0]),ref.y-THREE.MathUtils.clamp(ref.y,b.min[1],b.max[1]),ref.z-THREE.MathUtils.clamp(ref.z,b.min[2],b.max[2]));}
+   return true;
+  }
   for(const c of CAMERAS)if(p.distanceToSquared(c)<(CAMERA_HARD+r)**2){if(normal)normal.copy(from??p).sub(c);return true;}
   return false;
  };
@@ -198,6 +201,8 @@ export function createCrossingLife(options:CrossingLifeOptions={}):CrossingLife{
  // --- simulation -----------------------------------------------------------------------------------------------
  let simTime=0,accumulator=0,lastElapsed:number|undefined,penetrations=0,disposed=false,visible=true;
  const tmpM=new THREE.Matrix4(),tmpQ=new THREE.Quaternion(),tmpS=new THREE.Vector3(),tmpP=new THREE.Vector3(),desired=new THREE.Vector3(),normal=new THREE.Vector3(),toGoal=new THREE.Vector3(),nextP=new THREE.Vector3();
+ const px=new Float64Array(count),py=new Float64Array(count),pz=new Float64Array(count);
+ const headingState={yaw:0,pitch:0,yawRate:0,bank:0,bend:0};
 
  function pickGoal(school:School,t:number){
   const probe=new THREE.Vector3();
@@ -250,7 +255,8 @@ export function createCrossingLife(options:CrossingLifeOptions={}):CrossingLife{
   for(const s of schools){s.centroid.set(0,0,0);s.velocity.set(0,0,0);}
   const sizes=[0,0];for(const f of fish){schools[f.school].centroid.add(f.p);schools[f.school].velocity.add(f.v);sizes[f.school]++;}
   schools.forEach((s,i)=>{s.centroid.divideScalar(Math.max(1,sizes[i]));s.velocity.divideScalar(Math.max(1,sizes[i]));steerSchool(s,i,t);});
-  const pw=pointerStep(t),n=fish.length,px=fish.map(f=>f.p.x),py=fish.map(f=>f.p.y),pz=fish.map(f=>f.p.z);
+  const pw=pointerStep(t),n=fish.length;
+  for(let i=0;i<n;i++){const fp=fish[i].p;px[i]=fp.x;py[i]=fp.y;pz[i]=fp.z;}
   for(let i=0;i<n;i++){
    const a=fish[i],s=schools[a.school];a.previous.copy(a.p);a.previousPhase=a.phase;a.previousSpeedBL=a.speedBL;a.previousOrientation.copy(a.orientation);a.previousBend=a.bend;a.previousTail=a.tail;
    let rx=0,ry=0,rz=0,ax=0,ay=0,az=0,ac=0,cx=0,cy=0,cz=0,cc=0;
@@ -270,13 +276,20 @@ export function createCrossingLife(options:CrossingLifeOptions={}):CrossingLife{
    desired.addScaledVector(toGoal.divideScalar(Math.max(goalDistance,1e-3)),t<s.startleUntil?1.8:.9);
    desired.x+=.25*Math.sin(t*.37+a.wander);desired.y+=.12*Math.sin(t*.29+a.wander*1.7);desired.z+=.25*Math.cos(t*.33+a.wander);
    // Soft repulsion ahead of the hard swept check: collision proxies, station cameras (hard .6 m, soft 2 m).
-   for(const b of obstacles){const q=closest(a.p,b),dx=a.p.x-q.x,dy=a.p.y-q.y,dz=a.p.z-q.z,d=Math.hypot(dx,dy,dz),safe=.42;
-    if(d<safe){const k=4*(1-d/safe)**2/Math.max(d,1e-5);if(d>1e-5)desired.x+=dx*k,desired.y+=dy*k,desired.z+=dz*k;else desired.y+=4;}}
-   for(const c of CAMERAS){const dx=a.p.x-c.x,dy=a.p.y-c.y,dz=a.p.z-c.z,d=Math.hypot(dx,dy,dz);if(d<CAMERA_SOFT){const k=14*(1-d/CAMERA_SOFT)/Math.max(d,1e-3);desired.x+=dx*k;desired.y+=dy*k;desired.z+=dz*k;}}
+   const safe=.42,safe2=safe*safe,camSoft2=CAMERA_SOFT*CAMERA_SOFT;
+   for(const b of obstacles){
+    const qx=THREE.MathUtils.clamp(a.p.x,b.min[0],b.max[0]),qy=THREE.MathUtils.clamp(a.p.y,b.min[1],b.max[1]),qz=THREE.MathUtils.clamp(a.p.z,b.min[2],b.max[2]);
+    const dx=a.p.x-qx,dy=a.p.y-qy,dz=a.p.z-qz,d2=dx*dx+dy*dy+dz*dz;
+    if(d2<safe2){const d=Math.sqrt(d2),k=4*(1-d/safe)**2/Math.max(d,1e-5);if(d>1e-5)desired.x+=dx*k,desired.y+=dy*k,desired.z+=dz*k;else desired.y+=4;}
+   }
+   for(const c of CAMERAS){const dx=a.p.x-c.x,dy=a.p.y-c.y,dz=a.p.z-c.z,d2=dx*dx+dy*dy+dz*dz;if(d2<camSoft2){const d=Math.sqrt(d2),k=14*(1-d/CAMERA_SOFT)/Math.max(d,1e-3);desired.x+=dx*k;desired.y+=dy*k;desired.z+=dz*k;}}
    if(nearSchool[a.school]){const R=POINTER_RADIUS_BL*a.length,d=rayDistance(pointer,a.p.x,a.p.y,a.p.z,away);if(d<R&&d>1e-4)desired.addScaledVector(away,POINTER_GAIN*pw*(1-d/R)**2/d);}
-   for(const axis of ['x','y','z'] as const){const lo=BMIN[axis]+.35,hi=BMAX[axis]-.35;if(a.p[axis]<lo)desired[axis]+=(lo-a.p[axis])*2.2;else if(a.p[axis]>hi)desired[axis]+=(hi-a.p[axis])*2.2;}
+   if(a.p.x<BMIN.x+.35)desired.x+=(BMIN.x+.35-a.p.x)*2.2;else if(a.p.x>BMAX.x-.35)desired.x+=(BMAX.x-.35-a.p.x)*2.2;
+   if(a.p.y<BMIN.y+.35)desired.y+=(BMIN.y+.35-a.p.y)*2.2;else if(a.p.y>BMAX.y-.35)desired.y+=(BMAX.y-.35-a.p.y)*2.2;
+   if(a.p.z<BMIN.z+.35)desired.z+=(BMIN.z+.35-a.p.z)*2.2;else if(a.p.z>BMAX.z-.35)desired.z+=(BMAX.z-.35-a.p.z)*2.2;
    if(desired.lengthSq()<1e-9)desired.copy(a.heading);
-   const turned=stepHeading({yaw:a.yaw,pitch:a.pitch,yawRate:0,bank:a.bank,bend:a.bend},desired.normalize(),Infinity,STEP,HEADING);
+   headingState.yaw=a.yaw;headingState.pitch=a.pitch;headingState.yawRate=0;headingState.bank=a.bank;headingState.bend=a.bend;
+   const turned=stepHeading(headingState,desired.normalize(),Infinity,STEP,HEADING);
    a.yaw=turned.yaw;a.pitch=turned.pitch;a.bank=turned.bank;a.bend=turned.bend;
    headingQuaternion(turned,a.orientation);a.heading.copy(FORWARD).applyQuaternion(a.orientation);
    let bl=CRUISE_BL*a.gain*(.9+.15*Math.sin(t*.21+a.wander));
@@ -319,12 +332,11 @@ export function createCrossingLife(options:CrossingLifeOptions={}):CrossingLife{
   setEnvironment(texture,intensity){
    setSardineEnvironment(visuals,texture,intensity);
    // The sharks fly in sky light only, so give them the same reflection (no emissive); never below 0.6 so they do not go dull.
-   for(const m of sharkModels)m.root.traverse(o=>{const mat=(o as THREE.Mesh).material;for(const x of Array.isArray(mat)?mat:mat?[mat]:[])if(x instanceof THREE.MeshStandardMaterial){x.envMap=texture;x.envMapIntensity=texture?Math.max(.6,intensity):1;x.needsUpdate=true;}});
+   for(const m of sharkModels)m.root.traverse(o=>{const mat=(o as THREE.Mesh).material;for(const x of Array.isArray(mat)?mat:mat?[mat]:[])if(x instanceof THREE.MeshStandardMaterial){const had=Boolean(x.envMap);x.envMap=texture;x.envMapIntensity=texture?Math.max(.6,intensity):1;if(had!==Boolean(texture))x.needsUpdate=true;}});
   },
   getDebug(){return {time:simTime,penetrations,startles:pointer.startles,fish:fish.map(f=>({p:f.p.toArray(),speed:f.v.length(),length:f.length})),
    sharks:sharkState.map((s,i)=>({p:s.p.toArray(),length:CROSSING_WHALE_SHARK_LENGTHS[i],pitch:s.pitch,yaw:s.yaw,roll:s.roll,speed:s.speed,frequency:s.frequency}))};},
   dispose(){if(disposed)return;disposed=true;visuals.dispose();sharkModels.forEach(m=>m.dispose());group.clear();}};
 }
 
-function closest(p:THREE.Vector3,b:Box){return new THREE.Vector3(THREE.MathUtils.clamp(p.x,b.min[0],b.max[0]),THREE.MathUtils.clamp(p.y,b.min[1],b.max[1]),THREE.MathUtils.clamp(p.z,b.min[2],b.max[2]));}
 function inside(p:THREE.Vector3,b:Box,r:number){return p.x>b.min[0]-r&&p.x<b.max[0]+r&&p.y>b.min[1]-r&&p.y<b.max[1]+r&&p.z>b.min[2]-r&&p.z<b.max[2]+r;}
