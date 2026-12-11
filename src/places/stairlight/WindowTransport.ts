@@ -11,7 +11,7 @@ export function createWindowTransport(room:THREE.Object3D,sun:THREE.DirectionalL
     light.shadow.autoUpdate=false;root.add(light,light.target);return light;
   });
   const scatterColor={value:new THREE.Color()},shadowMatrix={value:sun.shadow.matrix};
-  const steps={value:12};let previous='',disposed=false,lastElapsed=NaN;
+  const steps={value:12};let previous='',disposed=false;
   const attached=new Set<THREE.Material>();
   function attach(model:THREE.Object3D){
     model.traverse(o=>{
@@ -53,8 +53,9 @@ gl_FragColor.rgb=gl_FragColor.rgb*exp(-.012*transportAir)+transportSun*(.008/(4.
     });
   }
   return {root,attach,
-    update(incoming:THREE.Vector3,lowQuality:boolean,elapsed=0){
-      if(lastElapsed!==elapsed){for(const light of slots)light.shadow.needsUpdate=true;lastElapsed=elapsed;}
+    update(incoming:THREE.Vector3,lowQuality:boolean,_elapsed=0){
+      // Bounce spotlights only move when sun direction/intensity changes (below),
+      // so skip re-rendering 3x static 256² room shadow maps every frame.
       scatterColor.value.copy(sun.color).multiplyScalar(sun.intensity);steps.value=lowQuality?6:12;
       const signature=incoming.toArray().join(',')+sun.intensity+sun.color.getHex();
       if(signature===previous)return;previous=signature;room.updateMatrixWorld(true);
