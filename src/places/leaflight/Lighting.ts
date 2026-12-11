@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {registerSingleSampleOverlay,unregisterSingleSampleOverlay} from '../../player/RenderPipeline.ts';
 
 export interface LeaflightLighting {
   sun: THREE.DirectionalLight;
@@ -169,8 +170,7 @@ const volumeFragment = /* glsl */ `
       float opening = inWindow(p);
       // This modulation only perturbs density in the physically admitted ray bundle;
       // it does not invent independent light bars in the room.
-      float air = .8;
-      sum += opening * air * treeShadow(p);
+      if (opening > .001) sum += opening * .8 * treeShadow(p);
     }
     float alpha = (1.0 - exp(-sum * stepSize * (.009 * clamp(uBeam, 0.0, 2.5)))) * .55 * uDaylight;
     gl_FragColor = vec4(mix(vec3(.55, .72, 1.0), vec3(1.0, .75, .45), uWarmth), alpha);
@@ -244,6 +244,7 @@ export function createLeaflightLighting(scene: THREE.Scene): LeaflightLighting {
     volumeUniforms.uShadowMatrix.value.copy(sun.shadow.matrix);
   };
   root.add(volume);
+  registerSingleSampleOverlay(scene, volume);
   scene.add(root);
   let lastAngle=NaN;
   const sunDirection=incomingSun.clone(),up=new THREE.Vector3(0,1,0);
@@ -284,6 +285,7 @@ export function createLeaflightLighting(scene: THREE.Scene): LeaflightLighting {
       volumeUniforms.uShadowMatrix.value.copy(sun.shadow.matrix);
     },
     dispose() {
+      unregisterSingleSampleOverlay(scene, volume);
       scene.remove(root);
       sky.geometry.dispose(); skyMaterial.dispose();
       volume.geometry.dispose(); volumeMaterial.dispose();

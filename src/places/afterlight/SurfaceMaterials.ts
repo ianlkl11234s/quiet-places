@@ -60,12 +60,80 @@ export type AfterlightSurfaceMaterials = {
 };
 
 /**
+ * Precomputes the exact 5x5 box average of the static baked indirect EXR once
+ * at load time (separable 5-tap H + 5-tap V), avoiding 25 EXR texture fetches
+ * per right-wall fragment every frame.
+ */
+function createBlurredLightMap(source: THREE.DataTexture): THREE.DataTexture | null {
+  const image = source.image as {data?: Float32Array | Uint16Array; width?: number; height?: number} | undefined;
+  if (!image?.data || !image.width || !image.height) return null;
+  const {width: w, height: h, data} = image;
+  const isHalf = data instanceof Uint16Array;
+  const src = new Float32Array(w * h * 4);
+  if (isHalf) {
+    for (let i = 0; i < data.length; i++) src[i] = THREE.DataUtils.fromHalfFloat(data[i]);
+  } else {
+    src.set(data);
+  }
+  const tmp = new Float32Array(w * h * 4);
+  const outFloat = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let ox = -2; ox <= 2; ox++) {
+        const sx = x + ox < 0 ? 0 : x + ox >= w ? w - 1 : x + ox;
+        const k = (row + sx) * 4;
+        r += src[k]; g += src[k + 1]; b += src[k + 2]; a += src[k + 3];
+      }
+      const d = (row + x) * 4;
+      tmp[d] = r * .2; tmp[d + 1] = g * .2; tmp[d + 2] = b * .2; tmp[d + 3] = a * .2;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        const sy = y + oy < 0 ? 0 : y + oy >= h ? h - 1 : y + oy;
+        const k = (sy * w + x) * 4;
+        r += tmp[k]; g += tmp[k + 1]; b += tmp[k + 2]; a += tmp[k + 3];
+      }
+      const d = (row + x) * 4;
+      outFloat[d] = r * .2; outFloat[d + 1] = g * .2; outFloat[d + 2] = b * .2; outFloat[d + 3] = a * .2;
+    }
+  }
+  let outData: Float32Array | Uint16Array = outFloat;
+  if (isHalf) {
+    const half = new Uint16Array(outFloat.length);
+    for (let i = 0; i < outFloat.length; i++) half[i] = THREE.DataUtils.toHalfFloat(outFloat[i]);
+    outData = half;
+  }
+  const blurred = new THREE.DataTexture(outData, w, h, source.format as THREE.PixelFormat, source.type);
+  blurred.flipY = source.flipY;
+  blurred.channel = source.channel;
+  blurred.repeat.copy(source.repeat);
+  blurred.offset.copy(source.offset);
+  blurred.colorSpace = source.colorSpace;
+  blurred.minFilter = source.minFilter;
+  blurred.magFilter = source.magFilter;
+  blurred.wrapS = source.wrapS;
+  blurred.wrapT = source.wrapT;
+  blurred.generateMipmaps = source.generateMipmaps;
+  blurred.needsUpdate = true;
+  return blurred;
+}
+
+/**
  * Adds wetness after the scene's reflection-probe hook. It does not replace
  * authored maps: the shader only darkens albedo a few percent, reduces map
  * contrast in wet micro-detail, and keeps floor roughness at or above .30.
  */
-export function installSurfaceMaterials(materials: Iterable<THREE.MeshStandardMaterial>): AfterlightSurfaceMaterials {
+export function installSurfaceMaterials(materials: Iterable<THREE.MeshStandardMaterial>, indirect?: THREE.DataTexture): AfterlightSurfaceMaterials {
   const rain = {value: .46};
+  const blurredLightMap = indirect ? createBlurredLightMap(indirect) : null;
+  const lightMapBlurUniform = {value: blurredLightMap};
+  const hasPrecomputedBlur = blurredLightMap !== null;
   let previousElapsed: number | undefined;
   const restores: Array<() => void> = [];
   const installed = new Set<THREE.MeshStandardMaterial>();
@@ -79,12 +147,13 @@ export function installSurfaceMaterials(materials: Iterable<THREE.MeshStandardMa
     material.onBeforeCompile = (shader, renderer) => {
       previousCompile.call(material, shader, renderer);
       shader.uniforms.uAfterlightSurfaceRain = rain;
+      if (hasPrecomputedBlur) shader.uniforms.uAfterlightLightMapBlur = lightMapBlurUniform;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vAfterlightSurfaceWorld;\nvarying vec3 vAfterlightSurfaceNormal;')
         .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\nvAfterlightSurfaceNormal = inverseTransformDirection(transformedNormal, viewMatrix);')
         .replace('#include <project_vertex>', '#include <project_vertex>\nvAfterlightSurfaceWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>\n${afterlightSurfaceWetnessGLSL}`)
+        .replace('#include <common>', `#include <common>\n${hasPrecomputedBlur ? 'uniform sampler2D uAfterlightLightMapBlur;\n' : ''}${afterlightSurfaceWetnessGLSL}`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 // Existing concrete normal maps remain the source detail. Wet film softens,
 // rather than adds, 1–10 mm normal contrast so the close floor stays quiet.
@@ -94,15 +163,15 @@ normal = normalize(mix(normal, normalize((viewMatrix * vec4(vAfterlightSurfaceNo
 // other walls are unchanged.
 normal = normalize(mix(normal, normalize((viewMatrix * vec4(vAfterlightSurfaceNormal, 0.)).xyz), afterlightRightWallSoft * .45));`)
         .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
-#ifdef USE_LIGHTMAP
+#if defined( RE_IndirectDiffuse ) && defined( USE_LIGHTMAP )
 // Q2-A6 candidate: the baked indirect EXR is 512² for the whole room (≈2–3 cm
 // per texel on this wall) and carries Cycles sample noise that reads as
 // mottling at 0.5–3 m. On the right wall only, move 85 % toward a 5×5 box
 // average (±2 texels). Energy is preserved; other surfaces are unchanged.
 if (afterlightRightWallSoft > .001) {
-  vec2 afterlightLmSize = vec2(textureSize(lightMap, 0)), afterlightLmTexel = 1. / afterlightLmSize;
-  // The 5x5 bilinear taps weight 6 texels per axis as (1-f,1,1,1,1,f); fetching each
-  // adjacent pair with one filtered tap gives the same box average from 3x3 taps.
+${hasPrecomputedBlur
+  ? `  vec3 afterlightLmBlur = texture2D(uAfterlightLightMapBlur, vLightMapUv).rgb;`
+  : `  vec2 afterlightLmSize = vec2(textureSize(lightMap, 0)), afterlightLmTexel = 1. / afterlightLmSize;
   vec2 afterlightLmF = fract(vLightMapUv * afterlightLmSize - .5);
   vec2 afterlightLmBase = (floor(vLightMapUv * afterlightLmSize - .5) + .5) * afterlightLmTexel;
   vec2 afterlightLmW0 = 2. - afterlightLmF, afterlightLmW2 = 1. + afterlightLmF;
@@ -113,8 +182,8 @@ if (afterlightRightWallSoft > .001) {
     vec2 w = vec2(i == 0 ? afterlightLmW0.x : i == 1 ? 2. : afterlightLmW2.x, j == 0 ? afterlightLmW0.y : j == 1 ? 2. : afterlightLmW2.y);
     afterlightLmBlur += texture2D(lightMap, afterlightLmBase + o * afterlightLmTexel).rgb * (w.x * w.y);
   }
-  afterlightLmBlur /= 25.;
-  irradiance += (afterlightLmBlur - texture2D(lightMap, vLightMapUv).rgb) * lightMapIntensity * afterlightRightWallSoft * .85;
+  afterlightLmBlur /= 25.;`}
+  irradiance += (afterlightLmBlur - lightMapTexel.rgb) * lightMapIntensity * afterlightRightWallSoft * .85;
 }
 #endif`)
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -128,15 +197,17 @@ float afterlightWet = afterlightSurfaceWetness(vAfterlightSurfaceWorld, normaliz
 // 5–50 cm stains in the bake stay. Mask is 0 everywhere else.
 float afterlightRightWallSoft = smoothstep(.72, .94, -normalize(vAfterlightSurfaceNormal).x) * smoothstep(1.2, 1.5, vAfterlightSurfaceWorld.x);
 #ifdef USE_MAP
-vec3 afterlightSoftAlbedo = texture2D(map, vMapUv, 2.0).rgb;
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb / max(sampledDiffuseColor.rgb, vec3(.001)) * afterlightSoftAlbedo, afterlightRightWallSoft * .3);
+if (afterlightRightWallSoft > .001) {
+  vec3 afterlightSoftAlbedo = texture2D(map, vMapUv, 2.0).rgb;
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb / max(sampledDiffuseColor.rgb, vec3(.001)) * afterlightSoftAlbedo, afterlightRightWallSoft * .3);
+}
 #endif
 // Moisture shifts the existing base hue down only slightly; it never paints
 // directional sunlight or a black stain into the material.
 diffuseColor.rgb *= 1. + afterlightMacroColor(vAfterlightSurfaceWorld, normalize(vAfterlightSurfaceNormal));
 diffuseColor.rgb *= 1. - afterlightWet * .055;`);
     };
-    material.customProgramCacheKey = () => `${previousCacheKeyValue}|afterlight-surface-wetness-v2`;
+    material.customProgramCacheKey = () => `${previousCacheKeyValue}|afterlight-surface-wetness-v3-${hasPrecomputedBlur ? 'preblur' : 'tap'}`;
     material.needsUpdate = true;
     restores.push(() => {
       material.onBeforeCompile = previousCompile;
@@ -159,6 +230,7 @@ diffuseColor.rgb *= 1. - afterlightWet * .055;`);
       previousElapsed = elapsed;
     },
     dispose() {
+      blurredLightMap?.dispose();
       restores.splice(0).forEach(restore => restore());
     },
   };

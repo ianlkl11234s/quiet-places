@@ -123,9 +123,12 @@ export function createSardineSchools(options:{seed:number;count?:number;avoid?:T
  let simTime=0,accumulator=0,lastElapsed:number|undefined,chases=0,penetrations=0,flythroughs=0,disposed=false;
  let nextChase=12+exponential(random,14);
  const tmpM=new THREE.Matrix4(),tmpQ=new THREE.Quaternion(),tmpS=new THREE.Vector3(),tmpP=new THREE.Vector3();
+ const px=new Float64Array(count),py=new Float64Array(count),pz=new Float64Array(count);
+ const awayVec=new THREE.Vector3(),desired=new THREE.Vector3(),tmpVec=new THREE.Vector3(),toGoal=new THREE.Vector3(),dv=new THREE.Vector3(),qVec=new THREE.Vector3(),targetV=new THREE.Vector3(),nextPos=new THREE.Vector3(),normalVec=new THREE.Vector3();
+ const headingIn={yaw:0,pitch:0,yawRate:0,bank:0,bend:0};
 
  function roam(school:School,t:number,index:number){
-  const [fx,fy,fz,px,py,pz]=school.path;
+  const [fx,fy,fz,px0,py0,pz0]=school.path;
   // Following a fly-through: advance when the school's centre reaches the waypoint.
   if(school.route){
    if(school.centroid.distanceTo(school.route[school.waypoint])<1.1&&++school.waypoint>=school.route.length){school.route=null;school.nextRoute=t+2+exponential(random,4);}
@@ -139,7 +142,7 @@ export function createSardineSchools(options:{seed:number;count?:number;avoid?:T
    school.route=pick;school.waypoint=best===0?0:Math.max(0,best-0);flythroughs++;school.goal.copy(pick[school.waypoint]);return;
   }
   // Low roaming band (y 0.9..3.0) mostly in front of the standpoints, with room behind the bridge.
-  school.goal.set(.5+5.5*Math.sin(fx*t+px)+(index?1:-1),1.95+1.05*Math.sin(fy*t+py),-5+6*Math.sin(fz*t+pz));
+  school.goal.set(.5+5.5*Math.sin(fx*t+px0)+(index?1:-1),1.95+1.05*Math.sin(fy*t+py0),-5+6*Math.sin(fz*t+pz0));
   // Keep a roaming goal clear of the stair so the school goes around, unless on a route.
   if(Math.abs(school.goal.x)<2.4&&school.goal.z<2.6&&school.goal.z>-14.5)school.goal.x=(school.goal.x<0?-1:1)*2.4;
  }
@@ -155,74 +158,87 @@ export function createSardineSchools(options:{seed:number;count?:number;avoid?:T
  function stepSim(){
   simTime+=STEP;const t=simTime;
   for(const s of schools){s.centroid.set(0,0,0);s.velocity.set(0,0,0);}
-  const sizes=[0,0];for(const f of fish){schools[f.school].centroid.add(f.p);schools[f.school].velocity.add(f.v);sizes[f.school]++;}
-  schools.forEach((s,i)=>{s.centroid.divideScalar(Math.max(1,sizes[i]));s.velocity.divideScalar(Math.max(1,sizes[i]));});
+  let size0=0,size1=0;
+  for(let i=0;i<fish.length;i++){const f=fish[i];schools[f.school].centroid.add(f.p);schools[f.school].velocity.add(f.v);if(f.school===0)size0++;else size1++;}
+  schools[0].centroid.divideScalar(Math.max(1,size0));schools[0].velocity.divideScalar(Math.max(1,size0));
+  schools[1].centroid.divideScalar(Math.max(1,size1));schools[1].velocity.divideScalar(Math.max(1,size1));
   episode(t);
-  schools.forEach((s,i)=>{
-   const other=schools[1-i];
+  for(let i=0;i<2;i++){
+   const s=schools[i],other=schools[1-i];
    if(s.mode==='chase')s.goal.copy(other.centroid).addScaledVector(other.velocity,1.2);
-   else if(s.mode==='flee'){const away=s.centroid.clone().sub(s.startle??other.centroid);away.y*=.3;if(away.lengthSq()<1e-6)away.set(1,0,0);s.goal.copy(s.centroid).addScaledVector(away.normalize(),5).add(new THREE.Vector3(0,.8*Math.sin(t*1.7+i),0));s.burst=Math.max(0,s.burst-STEP/2.5);}
+   else if(s.mode==='flee'){awayVec.copy(s.centroid).sub(s.startle??other.centroid);awayVec.y*=.3;if(awayVec.lengthSq()<1e-6)awayVec.set(1,0,0);s.goal.copy(s.centroid).addScaledVector(awayVec.normalize(),5);s.goal.y+=.8*Math.sin(t*1.7+i);s.burst=Math.max(0,s.burst-STEP/2.5);}
    else roam(s,t,i);
-  });
+  }
   const pw=pointerStep(t);
-  const n=fish.length,px=fish.map(f=>f.p.x),py=fish.map(f=>f.p.y),pz=fish.map(f=>f.p.z);
+  const n=fish.length;
+  for(let i=0;i<n;i++){const fp=fish[i].p;px[i]=fp.x;py[i]=fp.y;pz[i]=fp.z;}
   for(let i=0;i<n;i++){
    const a=fish[i],s=schools[a.school];a.previous.copy(a.p);a.previousPhase=a.phase;a.previousSpeedBL=a.speedBL;a.previousOrientation.copy(a.orientation);a.previousBend=a.bend;a.previousTail=a.tail;
-   let rx=0,ry=0,rz=0,ax=0,ay=0,az=0,ac=0,cx=0,cy=0,cz=0,cc=0;
+   let rx=0,ry=0,rz=0,ax=0,ay=0,az=0,ac=0,cxSum=0,cySum=0,czSum=0,cc=0;
+   const ax0=px[i],ay0=py[i],az0=pz[i],invLen=1/a.length;
+   const sep2=(1.3*a.length)**2,coh2=(10*a.length)**2;
    if(K>0){
-    // B4 topological neighbours: one pass. Alignment takes the K nearest school mates (kept in
-    // preallocated arrays, no allocation in the loop); separation and cohesion keep their metric
-    // radii — a K-nearest cohesion let the school spread ~35% wider (see docs/biology/sardine.md).
-    const sep2=(1.3*a.length)**2,coh2=(10*a.length)**2;let found=0;
+    // B4 topological neighbours: one pass in deterministic index order with zero allocations.
+    let found=0;
     for(let j=0;j<n;j++){
-     if(i===j)continue;const dx=px[i]-px[j],dy=py[i]-py[j],dz=pz[i]-pz[j],d2=dx*dx+dy*dy+dz*dz;
+     if(i===j)continue;
+     const dx=ax0-px[j],dy=ay0-py[j],dz=az0-pz[j],d2=dx*dx+dy*dy+dz*dz;
      if(d2<sep2){const d=Math.sqrt(d2),bl=d/a.length,q=(1.3-bl)/1.3/(d+1e-5);rx+=dx*q;ry+=dy*q;rz+=dz*q;}
      if(fish[j].school!==a.school)continue;
      if(found<K||d2<nearestDist[K-1])found=insertNearest(nearestDist,nearestIndex,K,found,d2,j);
-     if(d2<coh2){cx+=px[j];cy+=py[j];cz+=pz[j];cc++;}
+     if(d2<coh2){cxSum+=px[j];cySum+=py[j];czSum+=pz[j];cc++;}
     }
     for(let m=0;m<found;m++){const h=fish[nearestIndex[m]].heading;ax+=h.x;ay+=h.y;az+=h.z;}
     ac=found;
-   }else for(let j=0;j<n;j++){
-    if(i===j)continue;const dx=px[i]-px[j],dy=py[i]-py[j],dz=pz[i]-pz[j],d2=dx*dx+dy*dy+dz*dz,bl=Math.sqrt(d2)/a.length;
-    if(bl<1.3){const q=(1.3-bl)/1.3/(Math.sqrt(d2)+1e-5);rx+=dx*q;ry+=dy*q;rz+=dz*q;}
-    if(fish[j].school!==a.school)continue;
-    if(bl<5){ax+=fish[j].heading.x;ay+=fish[j].heading.y;az+=fish[j].heading.z;ac++;}
-    if(bl<10){cx+=px[j];cy+=py[j];cz+=pz[j];cc++;}
+   }else{
+    const r5sq=(5*a.length)**2;
+    for(let j=0;j<n;j++){
+     if(i===j)continue;
+     const dx=ax0-px[j],dy=ay0-py[j],dz=az0-pz[j],d2=dx*dx+dy*dy+dz*dz;
+     if(d2>=coh2)continue;
+     if(d2<sep2){const d=Math.sqrt(d2),bl=d/a.length,q=(1.3-bl)/1.3/(d+1e-5);rx+=dx*q;ry+=dy*q;rz+=dz*q;}
+     if(fish[j].school!==a.school)continue;
+     if(d2<r5sq){const h=fish[j].heading;ax+=h.x;ay+=h.y;az+=h.z;ac++;}
+     cxSum+=px[j];cySum+=py[j];czSum+=pz[j];cc++;
+    }
    }
-   const desired=new THREE.Vector3(rx,ry,rz).multiplyScalar(1.6);
-   if(ac)desired.add(new THREE.Vector3(ax/ac,ay/ac,az/ac).multiplyScalar(1.5));
-   if(cc)desired.add(new THREE.Vector3(cx/cc-a.p.x,cy/cc-a.p.y,cz/cc-a.p.z).multiplyScalar(.9/Math.max(a.length*4,1e-3)));
-   const toGoal=s.goal.clone().sub(a.p),goalDistance=toGoal.length();
+   desired.set(rx,ry,rz).multiplyScalar(1.6);
+   if(ac)desired.add(tmpVec.set(ax/ac,ay/ac,az/ac).multiplyScalar(1.5));
+   if(cc)desired.add(tmpVec.set(cxSum/cc-a.p.x,cySum/cc-a.p.y,czSum/cc-a.p.z).multiplyScalar(.9/Math.max(a.length*4,1e-3)));
+   toGoal.copy(s.goal).sub(a.p);const goalDistance=toGoal.length();
    desired.addScaledVector(toGoal.divideScalar(Math.max(goalDistance,1e-3)),s.mode==='cruise'?.9:1.8);
    // Individual meander on its own slow phase (never the tail phase).
    desired.x+=.25*Math.sin(t*.37+a.wander);desired.y+=.12*Math.sin(t*.29+a.wander*1.7);desired.z+=.25*Math.cos(t*.33+a.wander);
    // Structure, viewpoint and volume: soft repulsion ahead of the hard swept check.
    // Broad phase: every proxy lies within |x|<1.6 m and z −14.5…2.6 m.
    const nearBridge=Math.abs(a.p.x)<2.2&&a.p.z<3.2&&a.p.z>-15.2;
-   if(nearBridge)for(const b of obstacles){const q=closest(a.p,b),dv=a.p.clone().sub(q),d=dv.length(),safe=.4;if(d<safe){desired.addScaledVector(d>1e-5?dv.divideScalar(d):new THREE.Vector3(Math.sign(a.p.x)||1,0,0),4*(1-d/safe)**2);}}
-   for(const c of avoid){const dv=a.p.clone().sub(c),d=dv.length();if(d<2.4)desired.addScaledVector(dv.divideScalar(Math.max(d,1e-3)),3*(1-d/2.4)**2);}
+   if(nearBridge)for(let bi=0;bi<obstacles.length;bi++){const b=obstacles[bi];closestInto(a.p,b,qVec);dv.copy(a.p).sub(qVec);const d=dv.length(),safe=.4;if(d<safe){if(d>1e-5)dv.divideScalar(d);else dv.set(Math.sign(a.p.x)||1,0,0);desired.addScaledVector(dv,4*(1-d/safe)**2);}}
+   for(let ci=0;ci<avoid.length;ci++){dv.copy(a.p).sub(avoid[ci]);const d=dv.length();if(d<2.4)desired.addScaledVector(dv.divideScalar(Math.max(d,1e-3)),3*(1-d/2.4)**2);}
    // B1b: something passing close by — steer gently off the pointer ray (habituates when it rests).
    if(nearSchool[a.school]){const R=POINTER_RADIUS_BL*a.length,d=rayDistance(pointer,a.p.x,a.p.y,a.p.z,away);if(d<R&&d>1e-4)desired.addScaledVector(away,POINTER_GAIN*pw*(1-d/R)**2/d);}
-   for(const axis of ['x','y','z'] as const){const lo=SARDINE_BOUNDS.min[axis]+.8,hi=SARDINE_BOUNDS.max[axis]-.8;if(a.p[axis]<lo)desired[axis]+=(lo-a.p[axis])*1.5;else if(a.p[axis]>hi)desired[axis]+=(hi-a.p[axis])*1.5;}
+   const loX=SARDINE_BOUNDS.min.x+.8,hiX=SARDINE_BOUNDS.max.x-.8;if(a.p.x<loX)desired.x+=(loX-a.p.x)*1.5;else if(a.p.x>hiX)desired.x+=(hiX-a.p.x)*1.5;
+   const loY=SARDINE_BOUNDS.min.y+.8,hiY=SARDINE_BOUNDS.max.y-.8;if(a.p.y<loY)desired.y+=(loY-a.p.y)*1.5;else if(a.p.y>hiY)desired.y+=(hiY-a.p.y)*1.5;
+   const loZ=SARDINE_BOUNDS.min.z+.8,hiZ=SARDINE_BOUNDS.max.z-.8;if(a.p.z<loZ)desired.z+=(loZ-a.p.z)*1.5;else if(a.p.z>hiZ)desired.z+=(hiZ-a.p.z)*1.5;
    if(desired.lengthSq()<1e-9)desired.copy(a.heading);
-   const turned=stepHeading({yaw:a.yaw,pitch:a.pitch,yawRate:0,bank:a.bank,bend:a.bend},desired.normalize(),Infinity,STEP,HEADING);
-   a.yaw=turned.yaw;a.pitch=turned.pitch;a.bank=turned.bank;a.bend=turned.bend;
-   headingQuaternion(turned,a.orientation);a.heading.copy(FORWARD).applyQuaternion(a.orientation);
+   headingIn.yaw=a.yaw;headingIn.pitch=a.pitch;headingIn.yawRate=0;headingIn.bank=a.bank;headingIn.bend=a.bend;
+   const turned=stepHeading(headingIn,desired.normalize(),Infinity,STEP,HEADING);
+   a.yaw=turned.yaw;a.pitch=turned.pitch;a.bank=turned.bank;a.bend=turned.bend;headingQuaternion(turned,a.orientation);a.heading.copy(FORWARD).applyQuaternion(a.orientation);
    // B4 flash: presentation-only extra roll, applied after the heading is taken, so it never feeds
    // back into steering (nor into the controller's bank) and trajectories stay those of flash off.
    if(C.flashBank>0){const flash=stepFlash(flashes[i],s.mode!=='cruise',turned.yawRate,FLASH_YAW,C.flashBank,STEP);if(flash!==0){turned.bank+=flash;headingQuaternion(turned,a.orientation);}}
    let bl=s.mode==='chase'?CHASE_BL:s.mode==='flee'?CRUISE_BL+(FLEE_BL-CRUISE_BL)*Math.max(.35,s.burst):CRUISE_BL*(.9+.15*Math.sin(t*.21+a.wander));
    // B4 burst-and-coast while cruising (cycle-mean speed unchanged); chase and flee beat continuously.
    if(C.burstCoast){if(s.mode==='cruise'){bl*=burstCoastSpeed(a.bc,BURST_COAST);a.tail=burstCoastTail(a.bc,BURST_COAST);}else a.tail=1;a.bc+=STEP*a.bcRate;}
-   a.v.lerp(a.heading.clone().multiplyScalar(a.length*bl),1-Math.exp(-STEP/(s.mode==='flee'?.25:.6)));
+   targetV.copy(a.heading).multiplyScalar(a.length*bl);
+   a.v.lerp(targetV,1-Math.exp(-STEP/(s.mode==='flee'?.25:.6)));
    // Hard guarantee: reject a step that would enter a slice; keep only the tangential part.
-   let next=a.p.clone().addScaledVector(a.v,STEP);
-   const hit=nearBridge?obstacles.find(b=>inside(next,b,a.length*.5)):undefined;
-   if(hit){const q=closest(a.p,hit),normal=a.p.clone().sub(q);if(normal.lengthSq()<1e-10)normal.set(Math.sign(a.p.x)||1,0,0);normal.normalize();a.v.addScaledVector(normal,-Math.min(0,a.v.dot(normal))*1.0);next=a.p.clone().addScaledVector(a.v,STEP);if(obstacles.some(b=>inside(next,b,a.length*.5))){next.copy(a.p);a.v.multiplyScalar(.3);}}
-   a.p.copy(next).clamp(SARDINE_BOUNDS.min,SARDINE_BOUNDS.max);
-   if(nearBridge&&obstacles.some(b=>inside(a.p,b,0)))penetrations++;
-   a.speedBL=a.v.length()/a.length;a.phase+=tailBeatFrequency(a.v.length(),a.length,TAIL)*STEP;
+   nextPos.copy(a.p).addScaledVector(a.v,STEP);
+   let hit:Box|undefined;
+   if(nearBridge){const r=a.length*.5;for(let bi=0;bi<obstacles.length;bi++){if(inside(nextPos,obstacles[bi],r)){hit=obstacles[bi];break;}}}
+   if(hit){closestInto(a.p,hit,qVec);normalVec.copy(a.p).sub(qVec);if(normalVec.lengthSq()<1e-10)normalVec.set(Math.sign(a.p.x)||1,0,0);normalVec.normalize();a.v.addScaledVector(normalVec,-Math.min(0,a.v.dot(normalVec))*1.0);nextPos.copy(a.p).addScaledVector(a.v,STEP);const r=a.length*.5;let blocked=false;for(let bi=0;bi<obstacles.length;bi++){if(inside(nextPos,obstacles[bi],r)){blocked=true;break;}}if(blocked){nextPos.copy(a.p);a.v.multiplyScalar(.3);}}
+   a.p.copy(nextPos).clamp(SARDINE_BOUNDS.min,SARDINE_BOUNDS.max);
+   if(nearBridge){for(let bi=0;bi<obstacles.length;bi++){if(inside(a.p,obstacles[bi],0)){penetrations++;break;}}}
+   const speed=a.v.length();a.speedBL=speed/a.length;a.phase+=tailBeatFrequency(speed,a.length,TAIL)*STEP;
   }
  }
  /**
@@ -271,5 +287,5 @@ export function createSardineSchools(options:{seed:number;count?:number;avoid?:T
 }
 
 function exponential(random:()=>number,mean:number){return -Math.log(Math.max(1e-9,1-random()))*mean;}
-function closest(p:THREE.Vector3,b:Box){return new THREE.Vector3(THREE.MathUtils.clamp(p.x,b.min[0],b.max[0]),THREE.MathUtils.clamp(p.y,b.min[1],b.max[1]),THREE.MathUtils.clamp(p.z,b.min[2],b.max[2]));}
+function closestInto(p:THREE.Vector3,b:Box,out:THREE.Vector3){return out.set(THREE.MathUtils.clamp(p.x,b.min[0],b.max[0]),THREE.MathUtils.clamp(p.y,b.min[1],b.max[1]),THREE.MathUtils.clamp(p.z,b.min[2],b.max[2]));}
 function inside(p:THREE.Vector3,b:Box,r:number){return p.x>b.min[0]-r&&p.x<b.max[0]+r&&p.y>b.min[1]-r&&p.y<b.max[1]+r&&p.z>b.min[2]-r&&p.z<b.max[2]+r;}

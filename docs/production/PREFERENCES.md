@@ -118,3 +118,10 @@
 - 採用：只有畫場景那一步做 MSAA、關掉瀏覽器畫布的抗鋸齒。畫面不變。
 - 不採用：預設改成 MSAA 2 倍或 SMAA、自動降解析度。原因是細節斷裂或畫面變模糊。只保留 `?aa=msaa2|smaa` 當比較參數。
 - 範圍：全站渲染管線。細節見 [渲染效能調查紀錄](RENDER_PERFORMANCE.md)。
+
+## 2026-12-11：全站低視覺影響四階段效能優化確認
+
+使用者實測本機預覽（分支 `perf/zero-regression-pass`）後表示：「目前蠻好的，可以發 PR 與 merge push」。
+
+- 採用：四階段優化全數採用（開選房暫停背景 3D＋泡泡快取＋靜態雜訊紋理；CPU／GC 清理與可見 LOD；GPU 零畫質差異除重工；`snowhall` 移除遠窗 `transmission`、`afterlight`/`leaflight` 柔和體積光單取樣疊加＋靜態深度快取、`snowwindow` 折射倍率 `0.5`、`stairlight` 反彈光陰影快取）。仍維持不降解析度、不預設改回 SMAA。
+- 範圍：全站與上述房間。本機預覽已由使用者確認；手機／Safari／Windows 與正式部署仍待另行驗證。細節見 [渲染效能調查紀錄](RENDER_PERFORMANCE.md)。

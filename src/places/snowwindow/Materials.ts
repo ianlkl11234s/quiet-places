@@ -37,9 +37,9 @@ export function createPlasterMaterial(){
  return {material,dispose(){texture.dispose();bump.dispose();material.dispose();}};
 }
 
-/** Seeded surface relief in metres; condensation is an optical approximation,
- * not a temperature/humidity simulation. The view behind it remains live 3D. */
-export function createWinterGlassMaterial(){
+let cachedWinterGlassData: {normal: Uint8Array; surface: Uint8Array; width: number; height: number} | undefined;
+function getWinterGlassData(){
+ if(cachedWinterGlassData)return cachedWinterGlassData;
  const width=2048,height=1024,spanX=11.94,spanY=3.74;
  const relief=new Float32Array(width*height),random=seededRandom(20260910);
  for(let drop=0;drop<5200;drop++){
@@ -48,25 +48,46 @@ export function createWinterGlassMaterial(){
   const radius=.003+Math.pow(random(),2)*.018;
   const rx=Math.max(1.2,radius/spanX*width),ry=Math.max(1.4,radius*(1.1+random()*.6)/spanY*height);
   const cx=u*width,cy=v*height;
-  for(let y=Math.max(0,Math.floor(cy-ry));y<Math.min(height,cy+ry);y++){
-   for(let x=Math.max(0,Math.floor(cx-rx));x<Math.min(width,cx+rx);x++){
-    const r2=((x-cx)/rx)**2+((y-cy)/ry)**2;
-    if(r2<1)relief[y*width+x]=Math.max(relief[y*width+x],radius*.55*Math.pow(1-r2,.6));
+  const y0=Math.max(0,Math.floor(cy-ry)),y1=Math.min(height,Math.ceil(cy+ry));
+  const x0=Math.max(0,Math.floor(cx-rx)),x1=Math.min(width,Math.ceil(cx+rx));
+  const invRx=1/rx,invRy=1/ry,peak=radius*.55;
+  for(let y=y0;y<y1;y++){
+   const dy=(y-cy)*invRy,dy2=dy*dy,row=y*width;
+   if(dy2>=1)continue;
+   for(let x=x0;x<x1;x++){
+    const dx=(x-cx)*invRx,r2=dx*dx+dy2;
+    if(r2<1){const h=peak*Math.pow(1-r2,.6);if(h>relief[row+x])relief[row+x]=h;}
    }
   }
  }
  const normal=new Uint8Array(width*height*4),surface=new Uint8Array(width*height*4);
- for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-  const i=y*width+x,k=i*4;
-  const nx=-(relief[y*width+Math.min(width-1,x+1)]-relief[y*width+Math.max(0,x-1)])/(2*spanX/width);
-  const ny=-(relief[Math.min(height-1,y+1)*width+x]-relief[Math.max(0,y-1)*width+x])/(2*spanY/height);
-  const length=Math.hypot(nx,ny,1);
-  normal[k]=Math.round((nx/length*.5+.5)*255);normal[k+1]=Math.round((ny/length*.5+.5)*255);normal[k+2]=Math.round((1/length*.5+.5)*255);normal[k+3]=255;
-  const edge=Math.max(Math.exp(-y/height*85),Math.exp(-x/width*180)*.5);
-  const grain=random();
-  const frost=THREE.MathUtils.clamp(edge*(.18+.82*grain)+Math.max(0,edge-.35)*.5,0,1);
-  surface[k]=255;surface[k+1]=Math.round(255*(.035+.83*frost));surface[k+2]=255;surface[k+3]=255;
+ const inv2Dx=1/(2*spanX/width),inv2Dy=1/(2*spanY/height);
+ const edgeX=new Float32Array(width);
+ for(let x=0;x<width;x++)edgeX[x]=Math.exp(-x/width*180)*.5;
+ for(let y=0;y<height;y++){
+  const row=y*width,yPrev=Math.max(0,y-1)*width,yNext=Math.min(height-1,y+1)*width;
+  const ey=Math.exp(-y/height*85);
+  for(let x=0;x<width;x++){
+   const i=row+x,k=i*4;
+   const xPrev=x>0?x-1:0,xNext=x<width-1?x+1:width-1;
+   const nx=-(relief[row+xNext]-relief[row+xPrev])*inv2Dx;
+   const ny=-(relief[yNext+x]-relief[yPrev+x])*inv2Dy;
+   const invLen=1/Math.hypot(nx,ny,1);
+   normal[k]=Math.round((nx*invLen*.5+.5)*255);normal[k+1]=Math.round((ny*invLen*.5+.5)*255);normal[k+2]=Math.round((invLen*.5+.5)*255);normal[k+3]=255;
+   const edge=ey>edgeX[x]?ey:edgeX[x];
+   const grain=random();
+   const frost=THREE.MathUtils.clamp(edge*(.18+.82*grain)+Math.max(0,edge-.35)*.5,0,1);
+   surface[k]=255;surface[k+1]=Math.round(255*(.035+.83*frost));surface[k+2]=255;surface[k+3]=255;
+  }
  }
+ cachedWinterGlassData={normal,surface,width,height};
+ return cachedWinterGlassData;
+}
+
+/** Seeded surface relief in metres; condensation is an optical approximation,
+ * not a temperature/humidity simulation. The view behind it remains live 3D. */
+export function createWinterGlassMaterial(){
+ const {normal,surface,width,height}=getWinterGlassData();
  const normalMap=new THREE.DataTexture(normal,width,height),roughnessMap=new THREE.DataTexture(surface,width,height);
  for(const texture of [normalMap,roughnessMap]){texture.minFilter=THREE.LinearMipmapLinearFilter;texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=true;texture.needsUpdate=true;}
  const faces=typeof document==='undefined'?[]:Array.from({length:6},(_,face)=>{

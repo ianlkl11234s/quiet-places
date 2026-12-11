@@ -62,7 +62,8 @@ const stepFragment = /* glsl */ `
     // Mirrored ghost samples implement Neumann boundaries for both stencils.
     float h = state.r;
     vec2 x=vec2(uTexel.x,0.), y=vec2(0.,uTexel.y);
-    float axial=heightAt(uv+x)+heightAt(uv-x)+heightAt(uv+y)+heightAt(uv-y);
+    float hxp=heightAt(uv+x), hxm=heightAt(uv-x), hyp=heightAt(uv+y), hym=heightAt(uv-y);
+    float axial=hxp+hxm+hyp+hym;
     float diagonal=heightAt(uv+x+y)+heightAt(uv+x-y)+heightAt(uv-x+y)+heightAt(uv-x-y);
     float distant=heightAt(uv+2.*x)+heightAt(uv-2.*x)+heightAt(uv+2.*y)+heightAt(uv-2.*y);
     const float dx2=.000791015625;
@@ -80,7 +81,10 @@ const stepFragment = /* glsl */ `
     float pulse=.003*(q-1.)*exp(-q)*uPulseActive;
     float velocity = state.g + uDt * (c*c*lap - .000001*biharm - (.9+edge*2.4)*state.g + wind);
     float nextHeight = h + uDt * velocity + pulse;
-    gl_FragColor = vec4(nextHeight, velocity, 0.0, 1.0);
+    // Pack the scaled central-difference wave slope into unused BA channels so
+    // volumetric raymarching reads slope in 1 texture tap instead of 4.
+    vec2 simSlope = 3. * vec2(hxp - hxm, -(hyp - hym)) / (2. * 3.6 * uTexel);
+    gl_FragColor = vec4(nextHeight, velocity, simSlope.x, simSlope.y);
   }
 `;
 

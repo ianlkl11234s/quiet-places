@@ -28,7 +28,19 @@ export interface MantaModel {
   dispose(): void;
 }
 
-type Surface = {mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>; base: Float32Array; s: Float32Array; r: Float32Array; upper: Float32Array};
+type Surface = {
+  level: THREE.Group;
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>;
+  base: Float32Array;
+  s: Float32Array;
+  r: Float32Array;
+  upper: Float32Array;
+  details: Detail[];
+  lastPhase: number;
+  lastAmplitude: number;
+  lastAsymmetry: number;
+  lastGlide: number;
+};
 type Detail = {object: THREE.Object3D; s: number; r: number; dorsal: boolean; offset: THREE.Vector3};
 
 const clamp = THREE.MathUtils.clamp;
@@ -50,16 +62,16 @@ function planform(c: number, r: number) {
   if (u <= .23) { const x = sign * MANTA.headHalfWidth * u / .23, f = front(x), b = rear(x); return {x, z: THREE.MathUtils.lerp(f, b, c), q: 0}; }
   const q = (u - .23) / .77, x = sign * (.115 + .385 * q), edge = wingEdges(q); return {x, z: THREE.MathUtils.lerp(edge.front, edge.rear, c), q};
 }
-function pointOnSkin(span: number, c: number, r: number, dorsal: boolean) {
+function pointOnSkinInto(span: number, c: number, r: number, dorsal: boolean, out: THREE.Vector3) {
   const p = planform(c, r), bodyStation = station(p.z);
-  // ANATOMICAL_PROXY: this shoulder flare blends the station loft into the
-  // wing root, avoiding a visible zero-thickness groove across the disc.
   const shoulderA = .115 + .105 * Math.pow(Math.sin(Math.PI * c), .72), bodyA = Math.max(bodyStation.a, shoulderA), body = Math.abs(p.x) >= bodyA ? 0 : bodyStation.thickness * Math.pow(1 - Math.pow(Math.abs(p.x) / bodyA, 2.55), 1 / 2.55);
   const wing = (.003 + .038 * Math.pow(1 - p.q, 1.4)) * Math.pow(Math.max(0, 4 * c * (1 - c)), .55) * Math.pow(Math.max(0, 1 - p.q), .7);
-  // max preserves a smooth shoulder volume until the wing hydrofoil takes over.
   const blend = .010 * Math.sin(Math.PI * c) * Math.pow(1 - p.q, .7);
   const fullThickness = Math.max(body, wing) + (blend > 1e-8 ? Math.pow(Math.max(0, blend - Math.abs(body - wing)), 2) / (4 * blend) : 0), camber = .006 * Math.pow(p.q, 1.5) * Math.pow(Math.max(0, 1 - p.q), .7) * Math.sin(Math.PI * c);
-  return new THREE.Vector3(p.x * span, (camber + (dorsal ? fullThickness : -fullThickness) * .5) * span, p.z * span);
+  return out.set(p.x * span, (camber + (dorsal ? fullThickness : -fullThickness) * .5) * span, p.z * span);
+}
+function pointOnSkin(span: number, c: number, r: number, dorsal: boolean) {
+  return pointOnSkinInto(span, c, r, dorsal, new THREE.Vector3());
 }
 
 /** Closed planform + station-loft body.  Wings are a thickness-tapered hydrofoil, never a flat kite. */
@@ -229,23 +241,8 @@ export function createMantaModel(span: number, seed: number): MantaModel {
   // its perimeter into separate dorsal and ventral draw meshes.
   const skin = material('#ffffff', .52); skin.vertexColors = true;
   const surfaces: Surface[] = [];
-  const addLevel = (longitudinal: number, lateral: number, distance: number, fine: boolean) => {
-    const level = new THREE.Group(); level.name = `manta-lod-level-${distance}`;
-    const geometry = mantaDiscGeometry(safeSpan, longitudinal, lateral, seed), mesh = new THREE.Mesh(geometry, skin); mesh.name = `manta-body-lod-${distance}`;
-    const triangles = geometry.index!.count / 3; geometry.clearGroups(); geometry.addGroup(0, geometry.index!.count, 0);
-    const base = (geometry.getAttribute('position') as THREE.BufferAttribute).array.slice() as Float32Array;
-    surfaces.push({mesh, base, s: (geometry.getAttribute('mantaS') as THREE.BufferAttribute).array as Float32Array, r: (geometry.getAttribute('mantaR') as THREE.BufferAttribute).array as Float32Array, upper: (geometry.getAttribute('mantaUpper') as THREE.BufferAttribute).array as Float32Array});
-    level.add(mesh);
-    const anatomy = createDetailGroup(safeSpan, seed, fine); anatomy.group.name = fine ? 'manta-near-anatomy' : `manta-major-anatomy-${distance}`; level.add(anatomy.group); nearDetails.push(...anatomy.details);
-    lod.addLevel(level, distance);
-    return triangles;
-  };
-  const nearDetails: Detail[] = [];
-  // Odd lateral counts retain an explicit x=0 centreline for the station loft.
-  addLevel(48, 81, 0, true); addLevel(28, 41, 18, false); addLevel(16, 25, 40, false);
-  const tail = createTail(safeSpan, seed); root.add(tail.root);
-  let disposed = false, tailYaw = 0, tailPitch = 0;
-  const tailLength = MANTA.tailLength * safeSpan, tailPosition = tail.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+  let curPhase = 0, curAmplitude = 1, curAsymmetry = 0, curGlide = 0;
+  const tmpDetail = new THREE.Vector3();
   const deformY = (s: number, r: number, phase: number, amplitude: number, asymmetry: number, glide: number) => {
     const side = r >= 0 ? 1 : -1, wing = clamp((Math.abs(r) - .23) / .77, 0, 1), wingScale = 1 + side * asymmetry;
     // Chord stations meet at one tip; their lag must converge as well,
@@ -256,21 +253,59 @@ export function createMantaModel(span: number, seed: number): MantaModel {
     const dihedral = safeSpan * .055 * glide * Math.pow(wing, 1.8);
     return stroke + dihedral;
   };
+  const syncSurface = (surface: Surface, phase: number, amplitude: number, asymmetry: number, glide: number) => {
+    if (surface.lastPhase === phase && surface.lastAmplitude === amplitude && surface.lastAsymmetry === asymmetry && surface.lastGlide === glide) return;
+    surface.lastPhase = phase; surface.lastAmplitude = amplitude; surface.lastAsymmetry = asymmetry; surface.lastGlide = glide;
+    const position = surface.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = position.array as Float32Array, base = surface.base, sArr = surface.s, rArr = surface.r;
+    for (let i = 0; i < position.count; i++) {
+      const idx = i * 3;
+      arr[idx] = base[idx];
+      arr[idx + 1] = base[idx + 1] + deformY(sArr[i], rArr[i], phase, amplitude, asymmetry, glide);
+      arr[idx + 2] = base[idx + 2];
+    }
+    position.needsUpdate = true; surface.mesh.geometry.computeVertexNormals(); surface.mesh.geometry.computeBoundingSphere();
+    for (const detail of surface.details) {
+      pointOnSkinInto(safeSpan, detail.s, detail.r, detail.dorsal, tmpDetail);
+      tmpDetail.y += deformY(detail.s, detail.r, phase, amplitude, asymmetry, glide) + (detail.dorsal ? safeSpan * .003 : -safeSpan * .003);
+      detail.object.position.copy(tmpDetail).add(detail.offset);
+    }
+  };
+  const addLevel = (longitudinal: number, lateral: number, distance: number, fine: boolean) => {
+    const level = new THREE.Group(); level.name = `manta-lod-level-${distance}`;
+    const geometry = mantaDiscGeometry(safeSpan, longitudinal, lateral, seed), mesh = new THREE.Mesh(geometry, skin); mesh.name = `manta-body-lod-${distance}`;
+    const triangles = geometry.index!.count / 3; geometry.clearGroups(); geometry.addGroup(0, geometry.index!.count, 0);
+    const base = (geometry.getAttribute('position') as THREE.BufferAttribute).array.slice() as Float32Array;
+    level.add(mesh);
+    const anatomy = createDetailGroup(safeSpan, seed, fine); anatomy.group.name = fine ? 'manta-near-anatomy' : `manta-major-anatomy-${distance}`; level.add(anatomy.group);
+    const surface: Surface = {
+      level, mesh, base,
+      s: (geometry.getAttribute('mantaS') as THREE.BufferAttribute).array as Float32Array,
+      r: (geometry.getAttribute('mantaR') as THREE.BufferAttribute).array as Float32Array,
+      upper: (geometry.getAttribute('mantaUpper') as THREE.BufferAttribute).array as Float32Array,
+      details: anatomy.details,
+      lastPhase: NaN, lastAmplitude: NaN, lastAsymmetry: NaN, lastGlide: NaN,
+    };
+    // Ensure a newly activated LOD level catches up before draw without deforming hidden levels every frame.
+    mesh.onBeforeRender = () => { if (!disposed) syncSurface(surface, curPhase, curAmplitude, curAsymmetry, curGlide); };
+    surfaces.push(surface);
+    lod.addLevel(level, distance);
+    return triangles;
+  };
+  // Odd lateral counts retain an explicit x=0 centreline for the station loft.
+  addLevel(48, 81, 0, true); addLevel(28, 41, 18, false); addLevel(16, 25, 40, false);
+  const tail = createTail(safeSpan, seed); root.add(tail.root);
+  let disposed = false, tailYaw = 0, tailPitch = 0;
+  const tailLength = MANTA.tailLength * safeSpan, tailPosition = tail.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
   const update = (input: MantaPose) => {
     if (disposed) return;
-    const phase = Number.isFinite(input.phase) ? input.phase : 0, amplitude = clamp(Number.isFinite(input.amplitude) ? input.amplitude : 1, 0, 2), asymmetry = clamp(Number.isFinite(input.asymmetry) ? input.asymmetry : 0, -.3, .3), glide = clamp(Number.isFinite(input.glide) ? input.glide : 0, 0, 1);
+    curPhase = Number.isFinite(input.phase) ? input.phase : 0;
+    curAmplitude = clamp(Number.isFinite(input.amplitude) ? input.amplitude : 1, 0, 2);
+    curAsymmetry = clamp(Number.isFinite(input.asymmetry) ? input.asymmetry : 0, -.3, .3);
+    curGlide = clamp(Number.isFinite(input.glide) ? input.glide : 0, 0, 1);
     for (const surface of surfaces) {
-      const position = surface.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < position.count; i++) {
-        const s = surface.s[i], r = surface.r[i];
-        // Keep wing span invariant so route collision envelopes stay valid;
-        // turning asymmetry changes excursion, not the physical silhouette.
-        position.setXYZ(i, surface.base[i * 3], surface.base[i * 3 + 1] + deformY(s, r, phase, amplitude, asymmetry, glide), surface.base[i * 3 + 2]);
-      }
-      position.needsUpdate = true; surface.mesh.geometry.computeVertexNormals(); surface.mesh.geometry.computeBoundingSphere();
-    }
-    for (const detail of nearDetails) {
-      const point = pointOnBody(safeSpan, detail.s, detail.r, detail.dorsal); point.y += deformY(detail.s, detail.r, phase, amplitude, asymmetry, glide) + (detail.dorsal ? safeSpan * .003 : -safeSpan * .003); detail.object.position.copy(point).add(detail.offset);
+      if (!surface.level.visible) continue;
+      syncSurface(surface, curPhase, curAmplitude, curAsymmetry, curGlide);
     }
     // The thin tail is intentionally restrained in cruise: no oscillation, so it never becomes a
     // stingray-like tail-driven swimmer. Optional lag only trails the body's turn/pitch (cantilever

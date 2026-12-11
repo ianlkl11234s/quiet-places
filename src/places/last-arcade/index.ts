@@ -174,15 +174,19 @@ function installStreetLamp(LAMP_Z:number,shadowSize:number){
   light.castShadow=true;light.shadow.mapSize.set(shadowSize,shadowSize);light.shadow.camera.near=.25;light.shadow.camera.far=26;
   light.shadow.bias=-.0002;light.shadow.normalBias=.02;light.shadow.radius=3;light.shadow.autoUpdate=false;
   group.add(arm,clamp,head,lensMesh,light,light.target);
+  let lastLampActive = false, lastLampElapsed = NaN;
   return {group,light,
-    update(night:number,lowQuality:boolean){
+    update(night:number,lowQuality:boolean,elapsed:number){
       const on=THREE.MathUtils.smoothstep(night,.35,1);
       // ≈ a ~700 lm residential LED lantern (about 16 cd into the lower hemisphere): intensity is in candela (physical lights, decay 2).
       light.intensity=16*on;
       lens.emissiveIntensity=1.6*on;
       const size=lowQuality?Math.min(512,shadowSize):shadowSize;
-      if(light.shadow.mapSize.x!==size){light.shadow.map?.dispose();light.shadow.map=null;light.shadow.mapSize.set(size,size);}
-      if(on>0)light.shadow.needsUpdate=true;
+      let resized=false;
+      if(light.shadow.mapSize.x!==size){light.shadow.map?.dispose();light.shadow.map=null;light.shadow.mapSize.set(size,size);resized=true;}
+      const active=on>0;
+      if(active&&(resized||!lastLampActive||elapsed!==lastLampElapsed)){light.shadow.needsUpdate=true;lastLampElapsed=elapsed;}
+      lastLampActive=active;
     },
     dispose(){light.shadow.map?.dispose();group.removeFromParent();[armGeometry,clampGeometry,headGeometry,lensGeometry].forEach(g=>g.dispose());metal.dispose();lens.dispose();},
   };
@@ -245,7 +249,8 @@ function installFacadeDetail(root:THREE.Object3D){
           .replace('#include <begin_vertex>','#include <begin_vertex>\nvArcadeFacadeWorld=(modelMatrix*vec4(transformed,1.)).xyz;');
         shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>\n${facadeGLSL}`)
           .replace('#include <map_fragment>',wall?`#include <map_fragment>
-diffuseColor.rgb*=arcadeFacadeTint(vArcadeFacadeWorld);`:`#include <map_fragment>
+vec3 arcadeWallTint=arcadeFacadeTint(vArcadeFacadeWorld);
+diffuseColor.rgb*=arcadeWallTint;`:`#include <map_fragment>
 // Each pane gets its own interior: dark room, drawn pale curtain or blind.
 vec2 arcadePane=vec2(floor(-vArcadeFacadeWorld.z*1.35),floor(vArcadeFacadeWorld.y/2.85));
 float arcadePaneKind=arcadeFacadeHash(arcadePane+7.);
@@ -253,7 +258,7 @@ vec3 arcadeInterior=arcadePaneKind<.45?vec3(.55):arcadePaneKind<.75?vec3(1.55,1.
 float arcadeCurtainFold=.9+.1*sin(-vArcadeFacadeWorld.z*38.);
 diffuseColor.rgb*=arcadeInterior*mix(1.,arcadeCurtainFold,step(.45,arcadePaneKind));`)
           .replace('#include <roughnessmap_fragment>',wall?`#include <roughnessmap_fragment>
-roughnessFactor=clamp(roughnessFactor+.04*(1.-arcadeFacadeTint(vArcadeFacadeWorld).g),0.,1.);`:`#include <roughnessmap_fragment>
+roughnessFactor=clamp(roughnessFactor+.04*(1.-arcadeWallTint.g),0.,1.);`:`#include <roughnessmap_fragment>
 roughnessFactor=clamp(roughnessFactor+.18*arcadeFacadeNoise(vArcadeFacadeWorld.zy*3.),0.,1.);`);
       };
       material.customProgramCacheKey=()=>`${key}|last-arcade-facade-${wall?'wall':'glass'}-v1`;
@@ -320,7 +325,9 @@ export async function prepareLastArcade() {
       defaults:{size:2.4, brightness:1, x:.70, y:.76}, riseFrom:{x:.12, y:-.55}});
     scene.add(root, sky, sun, sun.target, moon.mesh,...groundBounces); scene.background = background;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
-    let disposed = false, quality: number | undefined;
+    let disposed = false, quality: number | undefined, lastShadowElapsed = NaN;
+    const upAxis = new THREE.Vector3(0, 1, 0), sunDirection = new THREE.Vector3(), lastSunDir = new THREE.Vector3(NaN, NaN, NaN);
+    const bounceDuskColor = new THREE.Color('#efb56f'), sunDuskColor = new THREE.Color().setRGB(1, .57, .25), sunNightColor = new THREE.Color().setRGB(.66, .74, .86), skyWarmColor = new THREE.Color('#e8bc88');
     return {
       position, target,
       fov: arcadeConfig.camera.verticalFov,
@@ -356,7 +363,7 @@ export async function prepareLastArcade() {
         // only when the quantized sky changes, so dusk reaches reflections too.
         if(reflectionStep!==environment.userData.duskStep){environment.dispose();environment.needsUpdate=true;}
         // sampleTime(14:00) has angle .25, which is the authored config baseline.
-        const sunDirection = afternoonSunDirection.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), (state.angle-.25)*.55).normalize();
+        sunDirection.copy(afternoonSunDirection).applyAxisAngle(upAxis, (state.angle-.25)*.55).normalize();
         sunDirection.y *= 1-.38*dusk; sunDirection.normalize();
         // Blend by the moon's own visibility so dusk → night turns the light
         // toward the moon together with its fade-in and rise.
@@ -369,23 +376,28 @@ export async function prepareLastArcade() {
         // fixed value instead of being scaled down a second time.
         scene.environmentIntensity=THREE.MathUtils.lerp(.025+.50*Math.min(1,daylight),.9,night);
         scene.backgroundIntensity=THREE.MathUtils.lerp(.06+.94*Math.min(1,daylight),1,night);
-        streetLamps.forEach(lamp=>lamp.update(night,!!state.lowQuality));
+        streetLamps.forEach(lamp=>lamp.update(night,!!state.lowQuality,elapsed));
         for(const light of groundBounces){
           // Sun-on-road bounce; at night the moon's share of it is negligible.
           light.intensity=(.02+.38*Math.min(1,daylight))*(1-.85*night);
-          light.color.set('#e8c99a').lerp(new THREE.Color('#efb56f'),dusk);
+          light.color.set('#e8c99a').lerp(bounceDuskColor,dusk);
         }
         sun.position.copy(sunTarget).addScaledVector(sunDirection, 42);
         sun.intensity = targetSunIntensity;
-        sun.color.setRGB(1, 1-.20*state.warmth, 1-.40*state.warmth).lerp(new THREE.Color().setRGB(1,.57,.25),dusk);
+        sun.color.setRGB(1, 1-.20*state.warmth, 1-.40*state.warmth).lerp(sunDuskColor,dusk);
         // Moonlight: same authored direction, cooler and desaturated (not blue).
-        sun.color.lerp(new THREE.Color().setRGB(.66,.74,.86),night);
+        sun.color.lerp(sunNightColor,night);
         sky.intensity = targetSkyIntensity;
-        sky.color.set('#b9d3e2').lerp(new THREE.Color('#e8bc88'), state.warmth*.28);
+        sky.color.set('#b9d3e2').lerp(skyWarmColor, state.warmth*.28);
 
         const resolution = state.lowQuality ? 1024 : 4096;
-        if (resolution !== quality) { quality = resolution; sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(resolution, resolution); }
-        sun.shadow.needsUpdate = true;
+        let resized = false;
+        if (resolution !== quality) { quality = resolution; sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(resolution, resolution); resized = true; }
+        if (resized || elapsed !== lastShadowElapsed || !sunDirection.equals(lastSunDir)) {
+          sun.shadow.needsUpdate = true;
+          lastShadowElapsed = elapsed;
+          lastSunDir.copy(sunDirection);
+        }
       },
       moonDefaults: moon.defaults, setMoon(settings) {moon.setSettings(settings);},
       pointerRay(ray, tap) {biology.pointerRay(ray, tap);},

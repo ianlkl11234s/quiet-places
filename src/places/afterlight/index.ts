@@ -98,7 +98,7 @@ export async function prepareAfterlight(options?:{lightStudy?:AfterlightLightStu
    `);};
    m.customProgramCacheKey=()=> 'afterlight-specular-probe';m.needsUpdate=true;
   }
-  const surfacesState=installSurfaceMaterials(surfaces);
+  const surfacesState=installSurfaceMaterials(surfaces,indirect);
   const shadows=installContactShadows(root);
   let disposed=false;
   return {

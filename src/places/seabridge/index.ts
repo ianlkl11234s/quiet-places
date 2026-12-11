@@ -55,10 +55,11 @@ export async function prepareSeabridge():Promise<PlaceFactory>{
   const ocean=new THREE.Mesh(new THREE.PlaneGeometry(1400,1000),createSeaMaterial(time,day,sunU,tint,direct,horizon,zenith));
   ocean.name='seabridge-sea';ocean.rotation.x=-Math.PI/2;ocean.position.set(0,SHORE.seaY,-520);root.add(ocean);
   const skyUniforms={uHorizon:horizon,uZenith:zenith,uTint:tint,uSun:sunU,uGlow:{value:0},uNight:{value:0},uDay:{value:1},uTime:{value:0},uSunDisc:{value:new THREE.Vector3(0,1,0)},uSunDiscVis:{value:0}};
-  const sky=new THREE.Mesh(new THREE.SphereGeometry(650,32,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:skyUniforms,
-   vertexShader:'varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:skyFragment}));
+  const sky=new THREE.Mesh(new THREE.SphereGeometry(650,32,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,depthFunc:THREE.LessEqualDepth,uniforms:skyUniforms,
+   vertexShader:'varying vec3 direction;void main(){direction=position;vec4 p=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_Position=p.xyww;}',fragmentShader:skyFragment}));
   const grass=createGrass(GRASS_PATCHES,grassBlocked,{sun:sunU,tint,direct});root.add(grass.group);
-  sky.name='seabridge-sky';sky.renderOrder=-100;root.add(sky);
+  // Render sky after opaque geometry at far-plane depth so early-Z skips bridge, grass and sea pixels.
+  sky.name='seabridge-sky';sky.renderOrder=10;root.add(sky);
 
   const sun=new THREE.DirectionalLight('#ffffff',2);sun.castShadow=true;
   sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0004;sun.shadow.normalBias=.03;
@@ -67,7 +68,9 @@ export async function prepareSeabridge():Promise<PlaceFactory>{
   const hemi=new THREE.HemisphereLight('#b9c7d2','#5c564c',.3);root.add(hemi);
   // Fluorescent tubes under the roof: the sourceable light for dusk and night.
   // Platform shelter lamp: warm, small, on the same timer; its own shadow shows the bench and walls.
-  const stationLamp=new THREE.PointLight('#ffe2b8',0,8,2);stationLamp.position.copy(graybox.shelterLamp);stationLamp.castShadow=true;stationLamp.shadow.mapSize.set(256,256);stationLamp.shadow.bias=-.002;root.add(stationLamp);
+  // The shelter and bench are static, so keep shadow updates off by day and render once when lit.
+  const stationLamp=new THREE.PointLight('#ffe2b8',0,8,2);stationLamp.position.copy(graybox.shelterLamp);stationLamp.castShadow=false;stationLamp.shadow.mapSize.set(256,256);stationLamp.shadow.bias=-.002;stationLamp.shadow.autoUpdate=false;root.add(stationLamp);
+  let stationLampShadowBaked=false;
   const lamps=graybox.tubes.filter((_,i)=>i%2===0).map(p=>{const l=new THREE.PointLight('#ffeccc',0,9,2);l.position.copy(p);root.add(l);return l;});
 
   const background=new THREE.Color();scene.background=background;
@@ -122,6 +125,11 @@ export async function prepareSeabridge():Promise<PlaceFactory>{
     graybox.tubeMat.emissiveIntensity=2.4*light.lamp;
     for(const lamp of lamps)lamp.intensity=5*light.lamp;
     graybox.shelterLampMat.emissiveIntensity=2.2*light.lamp;stationLamp.intensity=4*light.lamp;
+    const lampLit=light.lamp>.001;
+    if(stationLamp.castShadow!==lampLit){
+     stationLamp.castShadow=lampLit;
+     if(lampLit&&!stationLampShadowBaked){stationLamp.shadow.needsUpdate=true;stationLampShadowBaked=true;}
+    }
     envAge+=Math.max(0,_dt);
     if(envAge>=.2&&Math.abs(envKey.r-light.horizon.r)+Math.abs(envKey.g-light.horizon.g)+Math.abs(envKey.b-light.horizon.b)>.006){
      const next=pmrem.fromScene(envScene,0,.1,10);envTarget?.dispose();envTarget=next;envKey.copy(light.horizon);envAge=0;scene.environment=next.texture;sardines.setEnvironment(next.texture,1);
