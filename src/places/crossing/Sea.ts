@@ -25,18 +25,23 @@ export function createCrossingSeaMaterial(time:{value:number},day:{value:number}
   return on*smoothstep(.34,.0,length(f-off))*tw*tw;
  }
  vec2 vn(vec2 q){return vec2(n(q),n(q+17.3))-.5;}
- mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+ const mat2 R1=mat2(0.7648421873,-0.6442176872,0.6442176872,0.7648421873);
+ const mat2 R2=mat2(0.8775825619,0.4794255386,-0.4794255386,0.8775825619);
+ const mat2 R3=mat2(0.2674988286,-0.9635581854,0.9635581854,0.2674988286);
  void main(){
  float t=uTime;
  vec3 toEye=cameraPosition-p;float dist=length(toEye);vec3 view=toEye/dist;
  // Water frame: big swell slides astern at ship speed, finer chop slower (a calmer shimmer, no flicker).
  vec2 w0=p.xz+vec2(0.,${SHIP_SPEED.toFixed(1)}*t);
- vec2 w1=rot(.7)*(p.xz+vec2(0.,6.*t));
- vec2 w2=rot(-.5)*(p.xz+vec2(0.,3.*t));
- vec2 w3=rot(1.3)*(p.xz+vec2(0.,1.5*t));
+ vec2 w1=R1*(p.xz+vec2(0.,6.*t));
+ vec2 w2=R2*(p.xz+vec2(0.,3.*t));
+ vec2 w3=R3*(p.xz+vec2(0.,1.5*t));
  // Irregular slope: four noise layers at different scales and directions; fine ones fade with distance.
  float f1=1.-smoothstep(150.,500.,dist),f2=1.-smoothstep(60.,260.,dist),f3=1.-smoothstep(25.,110.,dist);
- vec2 slope=vn(w0*.11)*.42+vn(w1*.37)*.30*f1+vn(w2*1.1)*.22*f2+vn(w3*3.1)*.16*f3;
+ vec2 slope=vn(w0*.11)*.42;
+ if(f1>0.)slope+=vn(w1*.37)*.30*f1;
+ if(f2>0.)slope+=vn(w2*1.1)*.22*f2;
+ if(f3>0.)slope+=vn(w3*3.1)*.16*f3;
  vec3 normal=normalize(vec3(-slope.x,1.,-slope.y));
  vec3 refl=reflect(-view,normal);
  float fresnel=(.02+.98*pow(1.-max(dot(normal,view),0.),5.))*.55;
@@ -55,22 +60,32 @@ export function createCrossingSeaMaterial(time:{value:number},day:{value:number}
  float sig=.17+.6*view.y;
  float axis=exp(-pow(ang/sig,2.));
  float wA=1.-smoothstep(25.,90.,dist),wB=smoothstep(15.,50.,dist)*(1.-smoothstep(160.,380.,dist)),wC=smoothstep(50.,170.,dist);
- float spark=wA*sparkle(w3,3.,mix(.99,.86,axis),t)+wB*sparkle(w2,1.15,mix(.975,.72,axis),t)+wC*sparkle(w1,.38,mix(.96,.62,axis),t);
+ float spark=0.;
+ if(wA>0.)spark+=wA*sparkle(w3,3.,mix(.99,.86,axis),t);
+ if(wB>0.)spark+=wB*sparkle(w2,1.15,mix(.975,.72,axis),t);
+ if(wC>0.)spark+=wC*sparkle(w1,.38,mix(.96,.62,axis),t);
  float band=pow(axis,2.)*smoothstep(30.,200.,dist)*1.1;
  float glint=spark*9.*(.35+.65*axis)+band;
  col+=glint*uDirect*uTint*(.5+.5*uDay);
  // Wake: dense white foam from the stern aft, widening and thinning, swirled edges, scrolling with the water.
- float d=max(-p.z+(${WAKE.startZ.toFixed(1)}),0.);
- float hw=${WAKE.halfWidth.toFixed(2)}+d*${WAKE.spread.toFixed(3)};
- float across=abs(p.x-(${WAKE.centerX.toFixed(2)}))/hw;
- float edge=1.-smoothstep(.5,1.,across+(fbm(vec2(w0.x*.35,w0.y*.09))-.5)*.55);
- float body=(1.-smoothstep(0.,1.,d/${WAKE.fade.toFixed(1)}))*step(0.,-p.z+(${WAKE.startZ.toFixed(1)}));
- float swirl=fbm(vec2(w0.x*.7,w0.y*.18)+fbm(w0*.3)*1.5);
- float streak=fbm(vec2(w0.x*2.4,w0.y*.5+4.));
- float foam=clamp(edge*body*(.55+1.1*swirl+.5*streak-.45),0.,1.);
- foam=smoothstep(.15,.7,foam)*edge+smoothstep(0.,.5,edge)*(1.-smoothstep(0.,60.,d))*step(0.,d);
- vec3 foamCol=vec3(.95,.97,.98)*mix(.5,1.,uDay)*mix(vec3(1),uTint,.5);
- col=mix(col,foamCol,clamp(foam,0.,1.)*.95);
+ float rawD=-p.z+(${WAKE.startZ.toFixed(1)});
+ if(rawD>=0.&&rawD<${WAKE.fade.toFixed(1)}){
+  float d=rawD;
+  float hw=${WAKE.halfWidth.toFixed(2)}+d*${WAKE.spread.toFixed(3)};
+  float across=abs(p.x-(${WAKE.centerX.toFixed(2)}))/hw;
+  if(across<1.3){
+   float edge=1.-smoothstep(.5,1.,across+(fbm(vec2(w0.x*.35,w0.y*.09))-.5)*.55);
+   if(edge>0.){
+    float body=1.-smoothstep(0.,1.,d/${WAKE.fade.toFixed(1)});
+    float swirl=fbm(vec2(w0.x*.7,w0.y*.18)+fbm(w0*.3)*1.5);
+    float streak=fbm(vec2(w0.x*2.4,w0.y*.5+4.));
+    float foam=clamp(edge*body*(.55+1.1*swirl+.5*streak-.45),0.,1.);
+    foam=smoothstep(.15,.7,foam)*edge+smoothstep(0.,.5,edge)*(1.-smoothstep(0.,60.,d));
+    vec3 foamCol=vec3(.95,.97,.98)*mix(.5,1.,uDay)*mix(vec3(1),uTint,.5);
+    col=mix(col,foamCol,clamp(foam,0.,1.)*.95);
+   }
+  }
+ }
  col=mix(col,mix(vec3(.03,.15,.42)*uDay,uHorizon*.8,.4),smoothstep(200.,680.,dist)*.5);
  gl_FragColor=vec4(col,1.);
  #include <tonemapping_fragment>

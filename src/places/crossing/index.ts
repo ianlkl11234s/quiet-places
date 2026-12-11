@@ -55,8 +55,8 @@ gl_FragColor=vec4(col,1.);
 export async function prepareCrossing():Promise<PlaceFactory>{
  const factory:PlaceFactory=(scene,renderer)=>{
   const root=new THREE.Group();root.name='crossing';scene.add(root);
-  const oldShadow={enabled:renderer.shadowMap.enabled,type:renderer.shadowMap.type};
-  renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  const oldShadow={enabled:renderer.shadowMap.enabled,type:renderer.shadowMap.type,autoUpdate:renderer.shadowMap.autoUpdate};
+  renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;
   const graybox=createGraybox();root.add(graybox.group);
   // "The outside world" (sea, sky, island) rolls as one group against the fixed deck and camera.
   const world=new THREE.Group();world.name='crossing-world';root.add(world);
@@ -65,9 +65,9 @@ export async function prepareCrossing():Promise<PlaceFactory>{
   const ocean=new THREE.Mesh(new THREE.PlaneGeometry(1400,1400),createCrossingSeaMaterial(time,day,sunU,tint,direct,horizon,zenith));
   ocean.name='crossing-sea';ocean.rotation.x=-Math.PI/2;ocean.position.set(0,SEA_Y,0);world.add(ocean);
   const skyUniforms={uHorizon:horizon,uZenith:zenith,uTint:tint,uSun:sunU,uGlow:{value:0},uNight:{value:0},uDay:{value:1},uTime:{value:0},uSunDisc:{value:new THREE.Vector3(0,1,0)},uSunDiscVis:{value:0},uDawn:{value:0}};
-  const sky=new THREE.Mesh(new THREE.SphereGeometry(650,32,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:skyUniforms,
-   vertexShader:'varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:skyFragment}));
-  sky.name='crossing-sky';sky.renderOrder=-100;world.add(sky);
+  const sky=new THREE.Mesh(new THREE.SphereGeometry(650,32,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,depthTest:true,depthFunc:THREE.LessEqualDepth,uniforms:skyUniforms,
+   vertexShader:'varying vec3 direction;void main(){direction=position;vec4 p=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_Position=p.xyww;}',fragmentShader:skyFragment}));
+  sky.name='crossing-sky';sky.renderOrder=10;world.add(sky);
 
   // Shadow camera wraps the deck only (about 4.6 x 8 m).
   const sun=new THREE.DirectionalLight('#ffffff',2);sun.castShadow=true;
@@ -89,7 +89,7 @@ export async function prepareCrossing():Promise<PlaceFactory>{
    vertexShader:'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
    fragmentShader:'varying vec3 d;uniform vec3 uHorizon,uZenith,uGround;void main(){float e=normalize(d).y;vec3 up=mix(uHorizon,uZenith,smoothstep(0.,.6,e));vec3 down=mix(uHorizon*.6,uGround,smoothstep(0.,-.4,e));gl_FragColor=vec4(e>0.?up:down,1.);}'}));
   envScene.add(envDome);
-  const pmrem=new THREE.PMREMGenerator(renderer),envKey=new THREE.Color(-1,-1,-1);let envTarget:THREE.WebGLRenderTarget|null=null,envAge=Infinity;
+  const pmrem=new THREE.PMREMGenerator(renderer),envKey=new THREE.Color(-1,-1,-1),lastSunDir=new THREE.Vector3(NaN,NaN,NaN);let envTarget:THREE.WebGLRenderTarget|null=null,envAge=Infinity;
   const tmp=new THREE.Color(1,1,1);
   let disposed=false;
   // Sardines over the deck and two young whale sharks off the open side; ?bio=off disables the pointer response only.
@@ -104,6 +104,7 @@ export async function prepareCrossing():Promise<PlaceFactory>{
     skyUniforms.uDay.value=light.level*(1-light.night)*(1-.35*light.low);skyUniforms.uTime.value=elapsed;
     skyUniforms.uSunDisc.value.copy(light.sunTrue);skyUniforms.uSunDiscVis.value=light.sunUp*(1-light.night);
     sun.position.copy(sun.target.position).addScaledVector(light.sun,30);
+    if(light.sun.distanceToSquared(lastSunDir)>1e-8){lastSunDir.copy(light.sun);renderer.shadowMap.needsUpdate=true;}
     sun.color.copy(light.tint);sun.intensity=3.4*light.direct*(1+.45*light.dawn)*(state.beamStrength??1);
     const lvl=light.level*(1-light.night*.85);
     hemi.color.setRGB(.62,.72,.96).lerp(light.horizon,.25).lerp(tmp,.15).lerp(light.tint,light.low*.3+light.dawn*.6);hemi.groundColor.setRGB(.42,.58,.82).lerp(light.tint,.2+.45*light.dawn).multiplyScalar(lvl);hemi.intensity=.12+1.1*lvl;
@@ -114,14 +115,15 @@ export async function prepareCrossing():Promise<PlaceFactory>{
     groundBounce.value.setRGB(.2,.35,.6).lerp(light.tint,.25).multiplyScalar(lvl);
     envAge+=Math.max(0,_dt);
     if(envAge>=.2&&Math.abs(envKey.r-light.horizon.r)+Math.abs(envKey.g-light.horizon.g)+Math.abs(envKey.b-light.horizon.b)>.01){
-     const next=pmrem.fromScene(envScene,0,.1,10);envTarget?.dispose();envTarget=next;envKey.copy(light.horizon);envAge=0;graybox.alu.envMap=next.texture;graybox.alu.needsUpdate=true;life.setEnvironment(next.texture,.5);
+     const next=pmrem.fromScene(envScene,0,.1,10);envTarget?.dispose();envTarget=next;envKey.copy(light.horizon);envAge=0;
+     const hadEnv=Boolean(graybox.alu.envMap);graybox.alu.envMap=next.texture;if(!hadEnv)graybox.alu.needsUpdate=true;life.setEnvironment(next.texture,.5);
     }
     life.update(Math.max(0,_dt),elapsed,{hour:state.hour,intensity:1});
     renderer.shadowMap.enabled=true;
    },
    pointerRay(ray,tap){life.pointerRay(ray,tap);},
    disturb(){},resetWater(){},
-   dispose(){if(disposed)return;disposed=true;life.setEnvironment(null,0);life.dispose();life.group.removeFromParent();envTarget?.dispose();pmrem.dispose();envDome.geometry.dispose();(envDome.material as THREE.Material).dispose();graybox.dispose();disposeModelResources(collectModelResources(root),['geometries','materials','textures']);sun.shadow.map?.dispose();root.removeFromParent();renderer.shadowMap.enabled=oldShadow.enabled;renderer.shadowMap.type=oldShadow.type;if(scene.background===background)scene.background=null;},
+   dispose(){if(disposed)return;disposed=true;life.setEnvironment(null,0);life.dispose();life.group.removeFromParent();envTarget?.dispose();pmrem.dispose();envDome.geometry.dispose();(envDome.material as THREE.Material).dispose();graybox.dispose();disposeModelResources(collectModelResources(root),['geometries','materials','textures']);sun.shadow.map?.dispose();root.removeFromParent();renderer.shadowMap.enabled=oldShadow.enabled;renderer.shadowMap.type=oldShadow.type;renderer.shadowMap.autoUpdate=oldShadow.autoUpdate;if(scene.background===background)scene.background=null;},
   };
  };
  return factory;

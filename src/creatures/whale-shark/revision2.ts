@@ -284,7 +284,8 @@ function finTexture(seed:number){
 
 // --- model -----------------------------------------------------------------------------------------------------
 export function createWhaleSharkModelV2(length:number,seed:number,lodDistances:readonly [number,number]):WhaleSharkModel{
- const L=length,root=new THREE.Group(),deformables:Deformable[]=[];
+ const L=length,root=new THREE.Group();
+ const levelDeformables:Deformable[][]=[[],[],[]],sharedDeformables:Deformable[]=[];
  root.name='procedural-whale-shark';
  const bodyMap=bodyTexture(seed),finMap=finTexture(seed);
  const skin=new THREE.MeshStandardMaterial({map:bodyMap,roughness:.55,metalness:0,side:THREE.DoubleSide});
@@ -295,11 +296,12 @@ export function createWhaleSharkModelV2(length:number,seed:number,lodDistances:r
  levels.forEach((g,i)=>{g.name=`whale-shark-anatomy-lod${i}`;lod.addLevel(g,i===0?0:lodDistances[i-1]);});
  const sphere=new THREE.Sphere(new THREE.Vector3(),L*.62);
  const meshOf=(geometry:THREE.BufferGeometry,material:THREE.Material,name:string)=>{geometry.boundingSphere=sphere.clone();const m=new THREE.Mesh(geometry,material);m.name=name;m.castShadow=true;m.receiveShadow=true;return m;};
- ([[96,110],[48,56],[24,28]] as const).forEach(([sides,rings],i)=>{const b=bodyGeometry(L,sides,rings);deformables.push(deformable(b.geometry,b.s));levels[i].add(meshOf(b.geometry,skin,`whale-shark-v2-body-${sides}`));});
+ const bodyMeshes:THREE.Mesh[]=[];
+ ([[96,110],[48,56],[24,28]] as const).forEach(([sides,rings],i)=>{const b=bodyGeometry(L,sides,rings);levelDeformables[i].push(deformable(b.geometry,b.s));const bm=meshOf(b.geometry,skin,`whale-shark-v2-body-${sides}`);bodyMeshes.push(bm);levels[i].add(bm);});
  // Fin geometry is shared by the three levels (one deformation, one Mesh per level).
  let finIndex=0;
  for(const [name,spec] of Object.entries(finSpecs())){
-  const f=finGeometry(spec,L,hash(finIndex++,3,seed));deformables.push(deformable(f.geometry,f.s));
+  const f=finGeometry(spec,L,hash(finIndex++,3,seed));sharedDeformables.push(deformable(f.geometry,f.s));
   levels.forEach((g,i)=>g.add(meshOf(f.geometry,finSkin,`whale-shark-${name}-lod${i}`)));
  }
  // Close level: five soft gill slits a side (posterior three over the pectoral base) and small lateral eyes at the front corners.
@@ -313,13 +315,22 @@ export function createWhaleSharkModelV2(length:number,seed:number,lodDistances:r
     positions.push(p.x*L,p.y*L,p.z*L);colors.push(gillColor.r,gillColor.g,gillColor.b,alpha);sv.push(k.s);}}
   for(let i=0;i<steps;i++)for(let j=0;j<2;j++){const a=i*3+j,b=a+1,c=a+3,d=c+1;indices.push(a,c,b,b,c,d);}
   const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));geometry.setIndex(indices);geometry.computeVertexNormals();
-  deformables.push(deformable(geometry,Float32Array.from(sv)));const mesh=meshOf(geometry,gillSkin,`whale-shark-gill-${sign<0?'left':'right'}-${g+1}`);mesh.castShadow=false;mesh.renderOrder=1;levels[0].add(mesh);
+  levelDeformables[0].push(deformable(geometry,Float32Array.from(sv)));const mesh=meshOf(geometry,gillSkin,`whale-shark-gill-${sign<0?'left':'right'}-${g+1}`);mesh.castShadow=false;mesh.renderOrder=1;levels[0].add(mesh);
  });
  for(const sign of [-1,1]){
   const theta=sign>0?.12:Math.PI-.12,s=.094;whalePointOn(whaleSectionAt(s),theta,p);surfaceNormal(s,theta,n);p.addScaledVector(n,.0012);
   const geometry=new THREE.SphereGeometry(L*.0042,10,8);geometry.translate(p.x*L,p.y*L,p.z*L);
-  deformables.push(deformable(geometry,new Float32Array(geometry.getAttribute('position').count).fill(s)));levels[0].add(meshOf(geometry,eyeMaterial,`whale-shark-eye-${sign<0?'left':'right'}`));
+  levelDeformables[0].push(deformable(geometry,new Float32Array(geometry.getAttribute('position').count).fill(s)));levels[0].add(meshOf(geometry,eyeMaterial,`whale-shark-eye-${sign<0?'left':'right'}`));
  }
+ let curPhase=0,curActive=0,poseVersion=0;
+ const levelVersion=[-1,-1,-1];
+ bodyMeshes.forEach((bm,i)=>{
+  bm.onBeforeRender=()=>{
+   if(disposed||levelVersion[i]===poseVersion)return;
+   levelVersion[i]=poseVersion;
+   for(const item of levelDeformables[i])deform(item,L,curPhase,curActive);
+  };
+ });
  const head=whaleSectionAt(.094),mouthSec=whaleSectionAt(NOSE);
  root.userData={length:L,forward:'+Z',dorsal:'+Y',transverse:'+X',lodDistances:[...lodDistances],revision:2,textureSize:[...WHALE_TEXTURE_SIZE],
   morphometricsTL:{headWidthAtEyes:head.hw*2,mouthWidth:mouthSec.hw*2*.88,firstDorsalOrigin:.452,pectoralOrigin:.249,caudalUpperLobe:.27,caudalLowerLobe:.14}};
@@ -327,7 +338,13 @@ export function createWhaleSharkModelV2(length:number,seed:number,lodDistances:r
  return {root,update(pose){
   if(disposed)return;const phase=Number.isFinite(pose.phase)?pose.phase:0,amplitude=clamp(Number.isFinite(pose.amplitude)?pose.amplitude:1,0,2),glide=clamp(Number.isFinite(pose.glide)?pose.glide:0,0,1);
   const active=THREE.MathUtils.lerp(1,.18,glide)*amplitude;
-  for(const item of deformables)deform(item,L,phase,active);
+  curPhase=phase;curActive=active;poseVersion++;
+  for(const item of sharedDeformables)deform(item,L,phase,active);
+  for(let i=0;i<levels.length;i++){
+   if(!levels[i].visible)continue;
+   levelVersion[i]=poseVersion;
+   for(const item of levelDeformables[i])deform(item,L,phase,active);
+  }
   root.userData.pose={phase,amplitude,glide};root.updateMatrixWorld(true);
  },dispose(){
   if(disposed)return;disposed=true;
