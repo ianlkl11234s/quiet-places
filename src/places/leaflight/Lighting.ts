@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {registerSingleSampleOverlay,unregisterSingleSampleOverlay} from '../../player/RenderPipeline.ts';
 
 export interface LeaflightLighting {
   sun: THREE.DirectionalLight;
@@ -243,6 +244,7 @@ export function createLeaflightLighting(scene: THREE.Scene): LeaflightLighting {
     volumeUniforms.uShadowMatrix.value.copy(sun.shadow.matrix);
   };
   root.add(volume);
+  registerSingleSampleOverlay(scene, volume);
   scene.add(root);
   let lastAngle=NaN;
   const sunDirection=incomingSun.clone(),up=new THREE.Vector3(0,1,0);
@@ -283,6 +285,7 @@ export function createLeaflightLighting(scene: THREE.Scene): LeaflightLighting {
       volumeUniforms.uShadowMatrix.value.copy(sun.shadow.matrix);
     },
     dispose() {
+      unregisterSingleSampleOverlay(scene, volume);
       scene.remove(root);
       sky.geometry.dispose(); skyMaterial.dispose();
       volume.geometry.dispose(); volumeMaterial.dispose();

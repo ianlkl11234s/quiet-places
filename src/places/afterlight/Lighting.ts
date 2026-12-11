@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {sampleAfterlightDay} from './DayCycle.ts';
 import {corridor,drainOpening as opening} from './DrainOpening.ts';
+import {registerSingleSampleOverlay,unregisterSingleSampleOverlay} from '../../player/RenderPipeline.ts';
 
 // Sky gradient derived from the existing leaflight sky; calibration belongs to this courtyard.
 const skyVertex = /* glsl */ `
@@ -75,6 +76,7 @@ export function createAfterlightLighting(scene:THREE.Scene,renderer:THREE.WebGLR
  const beamMaterial=new THREE.ShaderMaterial({uniforms,vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:beamFragment,
   transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
  const beam=new THREE.Mesh(new THREE.PlaneGeometry(2,2),beamMaterial);beam.frustumCulled=false;beam.renderOrder=1;root.add(beam);
+ registerSingleSampleOverlay(scene,beam);
  beam.onBeforeRender=()=>{uniforms.uShadow.value=sun.shadow.map?.texture??null;uniforms.uHasShadow.value=uniforms.uShadow.value?1:0;uniforms.uShadowMatrix.value.copy(sun.shadow.matrix);};
  const depthBindings:Array<{mesh:THREE.Mesh,material:THREE.Material|THREE.Material[],depth:THREE.Material|THREE.Material[]}>=[];
  const ownedDepth:THREE.Material[]=[];
@@ -88,10 +90,11 @@ export function createAfterlightLighting(scene:THREE.Scene,renderer:THREE.WebGLR
   }
   depthBindings.push({mesh:o,material:o.material,depth});
  });
- let busy=false,low=false;
+ let busy=false,low=false,depthValid=false,depthWidth=0,depthHeight=0;
+ const lastCamWorld=new THREE.Matrix4(),lastCamProj=new THREE.Matrix4();
  const previous=scene.onBeforeRender;
  scene.onBeforeRender=(r,s,camera,currentTarget)=>{
-  if(busy)return;
+  if(busy||scene.userData._renderingSingleSampleOverlay)return;
   // Scene uses a render-target fourth argument at runtime (Object3D typings differ).
   Reflect.apply(previous,scene,[r,s,camera,currentTarget]);
   uniforms.uProjectionInverse.value.copy(camera.projectionMatrixInverse);uniforms.uCameraWorld.value.copy(camera.matrixWorld);
@@ -99,7 +102,9 @@ export function createAfterlightLighting(scene:THREE.Scene,renderer:THREE.WebGLR
   if(uniforms.uBeam.value<=0){beam.visible=false;return;}beam.visible=true;
   const viewport=uniforms.uViewport.value;
   const width=Math.max(1,Math.round(viewport.z*(low?.4:.65))),height=Math.max(1,Math.round(viewport.w*(low?.4:.65)));
-  if(target.width!==width||target.height!==height)target.setSize(width,height);
+  if(target.width!==width||target.height!==height){target.setSize(width,height);depthValid=false;}
+  // Skip re-rendering the static courtyard depth prepass when camera & resolution are unchanged.
+  if(depthValid&&depthWidth===width&&depthHeight===height&&lastCamWorld.equals(camera.matrixWorld)&&lastCamProj.equals(camera.projectionMatrix))return;
   const oldTarget=r.getRenderTarget(),oldAuto=r.autoClear,oldBackground=scene.background,oldShadow=r.shadowMap.enabled;
   const weatherVisible=weather.visible;
   busy=true;
@@ -107,6 +112,7 @@ export function createAfterlightLighting(scene:THREE.Scene,renderer:THREE.WebGLR
    root.visible=false;weather.visible=false;scene.background=null;r.shadowMap.enabled=false;r.autoClear=true;
    depthBindings.forEach(b=>{b.material=b.mesh.material;b.mesh.material=b.depth;});
    r.setRenderTarget(target);r.render(scene,camera);
+   lastCamWorld.copy(camera.matrixWorld);lastCamProj.copy(camera.projectionMatrix);depthWidth=width;depthHeight=height;depthValid=true;
   }finally{
    depthBindings.forEach(b=>{b.mesh.material=b.material;});root.visible=true;weather.visible=weatherVisible;
    scene.background=oldBackground;r.shadowMap.enabled=oldShadow;r.autoClear=oldAuto;r.setRenderTarget(oldTarget);busy=false;
@@ -142,10 +148,10 @@ export function createAfterlightLighting(scene:THREE.Scene,renderer:THREE.WebGLR
    const shadowSize=low?1024:2048;
    if(sun.shadow.mapSize.x!==shadowSize){sun.shadow.mapSize.set(shadowSize,shadowSize);sun.shadow.map?.dispose();sun.shadow.map=null;}
    skyMaterial.uniforms.uTime.value=time;skyMaterial.uniforms.uDaylight.value=day;skyMaterial.uniforms.uWarmth.value=warmth;
-   uniforms.uBeam.value=THREE.MathUtils.clamp(beamStrength,0,2.5);uniforms.uDay.value=day*cycle.sunStrength+.008*cycle.moonStrength;uniforms.uWarm.value=warmth;uniforms.uSteps.value=low?16:32;
+   uniforms.uBeam.value=THREE.MathUtils.clamp(beamStrength,0,2.5);beam.visible=uniforms.uBeam.value>0;uniforms.uDay.value=day*cycle.sunStrength+.008*cycle.moonStrength;uniforms.uWarm.value=warmth;uniforms.uSteps.value=low?16:32;
    return {day,incoming,indirect:day*(.15+.85*night)+.35*(1-night)};
   },
-  dispose(){scene.onBeforeRender=previous;root.removeFromParent();sky.geometry.dispose();skyMaterial.dispose();beam.geometry.dispose();beamMaterial.dispose();ownedDepth.forEach(m=>m.dispose());target.dispose();sun.shadow.map?.dispose();},
+  dispose(){unregisterSingleSampleOverlay(scene,beam);scene.onBeforeRender=previous;root.removeFromParent();sky.geometry.dispose();skyMaterial.dispose();beam.geometry.dispose();beamMaterial.dispose();ownedDepth.forEach(m=>m.dispose());target.dispose();sun.shadow.map?.dispose();},
  };
 }
 
