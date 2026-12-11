@@ -56,3 +56,39 @@
 1. 針對個別場景的重物件：雨後天井的主模型（MSAA 下約 58 ms）、樹影午後的光線層（約 23 ms）、水光之間（整體約 55–100 ms）。方向是找出在 MSAA 下特別貴的材質或半透明層，例如把體積光改成單取樣後再疊加。每個場景要個別研究，並比對畫面。
 2. 下載面：`Cache-Control`、貼圖壓縮。
 3. 在手機、Safari、Windows 上重量一次。MSAA 成本和取樣數成正比這件事可能只發生在 ANGLE/Metal，其他平台的結論可能不同。
+
+---
+
+## 2026-12-11：全站低視覺影響四階段優化（分支 `perf/zero-regression-pass`）
+
+起因：使用者回報「使用起來電腦會有點蕩蕩的、卡頓不順」，並要求把所有在不大幅影響畫面下可做的優化列成計畫並分段實作。
+
+### 實作清單（分段 commit，各自可單獨退回）
+
+| 階段 | 改動 | 位置 |
+|---|---|---|
+| Phase 1（UI／排程） | 開啟房間選單時暫停背景 3D 渲染（關閉立即恢復）；快取氣泡容器尺寸避免 60 fps 強制排版；`.grain` 由 inline SVG `feTurbulence` 改為一次產生的 128² 靜態雜訊 PNG | `src/main.ts`、`src/ui/RoomBubbleMotion.ts`、`src/style.css` |
+| Phase 2（CPU／GC） | 海窗 `PhotonMap` 零配置快路徑＋可分離高斯權重；鬼蝠魟／鯨鯊僅變形可見 LOD 並消除每幀向量配置；海邊小站 400 隻沙丁魚改空間分格查詢；雪落海窗 2048×1024 水珠貼圖快取與迴圈優化 | `src/shared/water/Optics.ts`、`src/places/oceanlight/PhotonMap.ts`、`src/creatures/manta/MantaModel.ts`、`src/creatures/whale-shark/index.ts`、`src/places/seabridge/Sardines.ts`、`src/places/snowwindow/Materials.ts` |
+| Phase 3（GPU 除重工） | 海邊小站天空改遠平面深度＋`renderOrder=10` 恢復 early-Z、白天停用 `stationLamp` 6 面陰影；雨後天井右牆靜態 5×5 EXR 模糊改載入預計算、體積光開口外早退、陰影濾波常數方向與早退；水光之間水波斜率寫入 `uWaves` 空置 BA 通道（1 tap 取代 4 tap）、`jitter` 移出迴圈、焦散早退；樹影午後體積光窗外早退；潮風商店街合併重複 `arcadeFacadeTint` 並停止靜止幀無條件重算陰影 | `src/places/seabridge/index.ts`、`src/places/afterlight/*`、`src/systems/WaterSimulation.ts`、`src/places/waterlight/Environment.ts`、`src/places/leaflight/Lighting.ts`、`src/places/last-arcade/index.ts` |
+| Phase 4A（`snowhall`） | 移除遠端小窗不必要的 `transmission: .32`（保留 `opacity: .18` 霧面玻璃），消除整場景每幀二次渲染 | `src/places/snowhall/Materials.ts` |
+| Phase 4B（`afterlight`／`leaflight`） | `SceneRenderPass` 支援將註冊的柔和全螢幕體積光改於 MSAA 解析後單取樣疊加（保留直連 `renderer.render()` 工具相容性）；雨後天井鏡頭靜止時快取靜態建築深度預通道 | `src/player/RenderPipeline.ts`、`src/places/afterlight/Lighting.ts`、`src/places/leaflight/Lighting.ts` |
+| Phase 4C（`snowwindow`） | 設定 `renderer.transmissionResolutionScale = 0.5`（離開房間還原），保留 `transmission: 1` 真實水珠折射同時將折射底圖像素量降為 1/4 | `src/places/snowwindow/index.ts` |
+| Phase 4D（`stairlight`） | 3 盞 256² 反彈光陰影僅在光向改變時更新（2048² 主太陽光仍每幀即時跟隨鯊魚與紅繩） | `src/places/stairlight/WindowTransport.ts` |
+
+### 本機實測結果（交替 A/B，`vite build` 靜態預覽，1600×900 視窗，固定 `14:00` 穩態，`readPixels` 同步 24–26 幀中位數）
+
+| 場景 | 畫布像素 | 基準 `gpu.p50` | 優化 `gpu.p50` | GPU 改善 | 基準 `cpu.p50` | 優化 `cpu.p50` |
+|---|---|---:|---:|---:|---:|---:|
+| 水光之間 (`waterlight`) | 2400×1350 | 47.0 ms | 14.5 ms | **-69.2%** | 5.1 ms | 2.7 ms |
+| 雪落海窗 (`snowwindow`) | 1600×900 | 34.1 ms | 20.8 ms | **-39.0%** | 15.4 ms | 10.7 ms |
+| 雪光長廊 (`snowhall`) | 2400×1350 | 21.5 ms | 16.9 ms | **-21.4%** | 1.2 ms | 1.7 ms |
+| 海光之室 (`oceanlight`) | 1600×900 | 16.5 ms | 13.1 ms | **-20.6%** | 7.1 ms | 3.7 ms |
+| 階光之間 (`stairlight`) | 1600×900 | 13.5 ms | 10.8 ms | **-20.0%** | 1.3 ms | 0.9 ms |
+| 雨後天井 (`afterlight`) | 2400×1350 | 27.3 ms | 22.2 ms | **-18.7%** | 4.8 ms | 4.0 ms |
+| 潮風商店街 (`last-arcade`) | 1600×900 | 18.3 ms | 15.8 ms | **-13.7%** | 7.0 ms | 5.0 ms |
+| 樹影午後 (`leaflight`) | 2400×1350 | 22.2 ms | 21.4 ms | **-3.6%** | 1.9 ms | 2.3 ms |
+| 海邊小站 (`seabridge`) | 2400×1350 | 17.3 ms (p95 20.7) | 17.2 ms (p95 18.5) | p95 **-10.6%** | 3.5 ms (p95 7.1) | 2.7 ms (p95 4.6) |
+
+- 選房選單暫停驗證（`afterlight`）：開啟 `#rooms-panel` 後 1.2 秒內背景 3D 繪製幀數增量為 `0`；關閉後 1 秒內恢復繪製 `29` 幀。
+- 9 場景載入與前後視覺比對皆為 0 console／page／WebGL error。
+- 狀態：**本機驗證完成**（尚未經使用者目視最終確認、未測實機／手機／Safari／Windows、未合併至 `main` 或部署）。量測踩坑補充：切勿在未等過渡完成時點擊 `[data-moment="noon"]`（自 `14:00` 觸發 5.7 秒跨夜時間旅行，會混入 23:00 夜燈與 PMREM 重建）。
