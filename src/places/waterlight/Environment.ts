@@ -90,17 +90,20 @@ const causticFragment = /* glsl */ `
     float rise = ${SEA_BOTTOM.toFixed(1)} - vWorld.y;
     vec2 roof = vec2(vWorld.x, vWorld.z) - sun.xz / sun.y * (vWorld.y - ${SEA_BOTTOM.toFixed(1)});
     float aperture = softAperture(roof, 1.70, 2.03, rise, uEdgeSoft);
+    if(aperture<=.001)discard;
     // Estimate irradiance concentration from the Jacobian of the same Snell
     // mapping used for the incoming solar ray. This is a local approximation,
     // not a photon/path-traced caustic solver.
-    vec3 incomingWater=refract(-uSunDirection,normalize(vec3(-surfaceSlope(roof).x,1.,-surfaceSlope(roof).y)),1./1.333);
+    vec2 roofSlope=surfaceSlope(roof);
+    vec3 roofNormal=normalize(vec3(-roofSlope.x,1.,-roofSlope.y));
+    vec3 incomingWater=refract(-uSunDirection,roofNormal,1./1.333);
     vec3 incomingRoom=refract(incomingWater,vec3(0.,1.,0.),1.333);
     if(length(incomingWater)<.01 || length(incomingRoom)<.01)discard;
     float e=.035;
     vec2 ox=(refractedOffset(roof+vec2(e,0.),rise)-refractedOffset(roof-vec2(e,0.),rise))/(2.*e);
     vec2 oz=(refractedOffset(roof+vec2(0.,e),rise)-refractedOffset(roof-vec2(0.,e),rise))/(2.*e);
     float jac=abs((1.+ox.x)*(1.+oz.y)-ox.y*oz.x);
-    float transmit=1.-pow(1.-max(dot(normalize(vec3(-surfaceSlope(roof).x,1.,-surfaceSlope(roof).y)),uSunDirection),0.),5.);
+    float transmit=1.-pow(1.-max(dot(roofNormal,uSunDirection),0.),5.);
     float focus=clamp(1./max(jac,.42),.45,2.25)*transmit;
     float fade = (1.0 - smoothstep(0., 16., rise) * .45) * aperture;
     vec3 cool = vec3(.34, .79, .77);
@@ -188,7 +191,16 @@ const volumeFragment = /* glsl */ `
   uniform float uTime; uniform float uStrength; uniform float uWarmth; uniform float uAngle;
   uniform sampler2D uWaves; uniform vec2 uWaveTexel; uniform float uUseSimulation; uniform float uLowQuality;
   ${oceanWaveGLSL}
-  ${disturbedSurfaceSlopeGLSL}
+  vec2 volumeSurfaceSlope(vec2 xz){
+    vec2 slope=oceanSlope(xz,uTime)
+      +.0015*vec2(6.2,2.7)*cos(dot(xz,vec2(6.2,2.7))+uTime*1.4)
+      +.0008*vec2(-4.1,7.3)*cos(dot(xz,vec2(-4.1,7.3))+uTime*1.85+2.1);
+    if(uUseSimulation>.5){
+      vec2 uv=clamp(vec2(xz.x/3.6+.5,.5-(xz.y+.2)/3.6),0.,1.);
+      slope+=texture2D(uWaves,uv).ba;
+    }
+    return slope;
+  }
   varying vec3 vWorld;
   float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
   float noise2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
@@ -204,19 +216,22 @@ const volumeFragment = /* glsl */ `
     float begin=max(hit.x,0.), finish=hit.y;
     if(finish<=begin) discard;
     vec3 sun=normalize(vec3(-.45+sin(uAngle)*.14,-1.,-.30+sin(uAngle*.7)*.10));
+    vec2 sunSlope=sun.xz/sun.y;
     float sum=0.;
     const int STEPS=48;
     float count=uLowQuality>.5?24.:48.;
     float stepSize=(finish-begin)/count;
+    float jitter=hash(gl_FragCoord.xy);
     for(int i=0;i<STEPS;i++){
       if(float(i)>=count)break;
-      float jitter=hash(gl_FragCoord.xy);
       vec3 p=ro+rd*(begin+(float(i)+jitter)*stepSize);
-      vec2 roof=p.xz-sun.xz/sun.y*(p.y-7.);
+      vec2 roof=p.xz-sunSlope*(p.y-7.);
+      // Quick bound before wave-slope & refraction: max shift is clamped to 0.48 m, max softness 0.52 m.
+      if(max(abs(roof.x),abs(roof.y+.2))>2.82)continue;
       // One bounded inverse projection from the shared surface normal. This
       // couples shafts to the visible waves without claiming a caustic solve.
       float depth=7.-p.y;
-      vec2 slope=surfaceSlope(roof);
+      vec2 slope=volumeSurfaceSlope(roof);
       vec3 waterRay=refract(sun,normalize(vec3(-slope.x,1.,-slope.y)),1./1.333);
       vec3 roomRay=refract(waterRay,vec3(0.,1.,0.),1.333);
       if(length(waterRay)<.01 || length(roomRay)<.01)continue;
@@ -225,6 +240,7 @@ const volumeFragment = /* glsl */ `
       vec2 footprint=roof-shift;
       float softness=mix(.20,.52,clamp(depth/7.,0.,1.));
       float aperture=1.-smoothstep(1.80-softness,1.80+softness,max(abs(footprint.x),abs(footprint.y+.2)));
+      if(aperture<=.001)continue;
       // Broad irregular patches replace periodic hard-edged light curtains.
       // The wave-driven footprint moves both their density and soft boundary.
       float broad=noise2(footprint*1.65+slope*.8);

@@ -169,8 +169,7 @@ const volumeFragment = /* glsl */ `
       float opening = inWindow(p);
       // This modulation only perturbs density in the physically admitted ray bundle;
       // it does not invent independent light bars in the room.
-      float air = .8;
-      sum += opening * air * treeShadow(p);
+      if (opening > .001) sum += opening * .8 * treeShadow(p);
     }
     float alpha = (1.0 - exp(-sum * stepSize * (.009 * clamp(uBeam, 0.0, 2.5)))) * .55 * uDaylight;
     gl_FragColor = vec4(mix(vec3(.55, .72, 1.0), vec3(1.0, .75, .45), uWarmth), alpha);

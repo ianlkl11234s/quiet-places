@@ -44,7 +44,10 @@ const beamFragment=/* glsl */`
   for(int i=0;i<32;i++){
    if(float(i)>=uSteps)break;
    vec3 p=ro+rd*((float(i)+jitter)*stepSize);
-   if(p.y>0.&&p.y<${opening.roofY.toFixed(3)}&&p.x>${corridor.minX.toFixed(3)}&&p.x<${corridor.maxX.toFixed(3)}&&p.z>-9.&&p.z<4.)light+=aperture(p)*shadowAt(p)*stepSize;
+   if(p.y>0.&&p.y<${opening.roofY.toFixed(3)}&&p.x>${corridor.minX.toFixed(3)}&&p.x<${corridor.maxX.toFixed(3)}&&p.z>-9.&&p.z<4.){
+    float ap=aperture(p);
+    if(ap>.001)light+=ap*shadowAt(p)*stepSize;
+   }
   }
   float alpha=(1.-exp(-light*.025*uBeam))*uDay;
   vec3 color=mix(vec3(.43,.55,.7),vec3(.86,.75,.52),uWarm);

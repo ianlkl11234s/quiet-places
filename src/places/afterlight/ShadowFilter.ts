@@ -5,18 +5,22 @@ import {corridor,drainOpening as aperture} from './DrainOpening.ts';
 // This is a bounded shadow-map approximation, not an area-light path tracer.
 const shadowChunk=THREE.ShaderChunk.shadowmap_pars_fragment.replace(
  'if ( frustumTest ) {',`if ( frustumTest ) {
+  vec2 ring[8];
+  ring[0]=vec2(1.,0.);ring[1]=vec2(.70710678,.70710678);ring[2]=vec2(0.,1.);ring[3]=vec2(-.70710678,.70710678);
+  ring[4]=vec2(-1.,0.);ring[5]=vec2(-.70710678,-.70710678);ring[6]=vec2(0.,-1.);ring[7]=vec2(.70710678,-.70710678);
+  vec2 invSize=1./shadowMapSize;
   float blockers=0.,blockerDepth=0.;
   for(int i=0;i<8;i++){
-   float a=float(i)*.785398;
-   float z=unpackRGBAToDepth(texture2D(shadowMap,shadowCoord.xy+vec2(cos(a),sin(a))*3./shadowMapSize));
+   float z=unpackRGBAToDepth(texture2D(shadowMap,shadowCoord.xy+ring[i]*(3.*invSize)));
    if(z<shadowCoord.z-.00015){blockerDepth+=z;blockers+=1.;}
   }
+  float filtered=texture2DCompare(shadowMap,shadowCoord.xy,shadowCoord.z);
+  if(blockers<.5&&filtered>.999)return 1.;
   float gap=blockers>0.?(shadowCoord.z-blockerDepth/blockers)*29.9:0.;
   float radius=clamp(.55+gap*1.25,.55,2.8);
-  float filtered=texture2DCompare(shadowMap,shadowCoord.xy,shadowCoord.z);
+  vec2 pcfStep=radius*invSize;
   for(int i=0;i<8;i++){
-   float a=float(i)*.785398;
-   filtered+=texture2DCompare(shadowMap,shadowCoord.xy+vec2(cos(a),sin(a))*radius/shadowMapSize,shadowCoord.z);
+   filtered+=texture2DCompare(shadowMap,shadowCoord.xy+ring[i]*pcfStep,shadowCoord.z);
   }
   return mix(1.,filtered/9.,shadowIntensity);
  `);
