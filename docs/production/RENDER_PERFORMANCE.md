@@ -126,4 +126,4 @@
 - **`stairlight`（預設後窗）**：即使在本機零延遲網路下，就緒時間 `readyMs` `2044 → 1068 ms`（**-47.7%**，首幀 `1939 → 965 ms`），傳輸總量 `51.25 → 18.66 MB`（**-63.6%**）；側窗 `?window=side` 亦正常載入（`readyMs 1047 ms`，`19.13 MB`）。
 - **`last-arcade`**：`last-arcade.glb` 傳輸 `23.15 → 16.81 MB`（**-27.4%**），`readyMs` `817 → 782 ms`，57 張 WebP 貼圖全數正確顯示。
 - **`leaflight`**：ZIP 壓縮 `room-indirect.exr`（`770 KB`）正常解碼渲染（`readyMs 379 ms`）。
-- 狀態：**本機驗證完成**（`npm run check:project`、`npm run build`、`crossing-layout`／`crossing-life`／`last-arcade` 測試與 Chrome A/B 實測均通過；尚未經過使用者預覽確認、實機行動端／Safari／Windows 測試與正式部署）。
+- 狀態：**本機驗證與使用者預覽確認完成**（`npm run check:project`、`npm run build`、`crossing-layout`／`crossing-life`／`last-arcade` 測試與 Chrome A/B 實測均通過；使用者於 2026-12-11 預覽後確認「目前應該 ok 幫我上傳重新部署」；實機行動端／Safari／Windows 驗證另行追蹤）。
