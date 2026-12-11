@@ -1,5 +1,5 @@
-// quiet-places 的 Cloudflare Worker：models/stairlight.glb（29.9MB）從 R2 提供。
-// 只處理超過 Workers 靜態資產單檔 25MiB 上限的大檔（放在 R2 bucket site-assets），其餘交回靜態資產。
+// quiet-places 的 Cloudflare Worker：只處理超過 Workers 靜態資產單檔 25MiB 上限的大檔（放在 R2 bucket site-assets），其餘交回靜態資產。
+// stairlight.glb 經 WebP 壓縮至 ~9.4MiB 後改由靜態資產直接提供；保留 BIG_FILES 機制供未來大檔使用。
 // 支援 GET／HEAD、Range（206）、If-None-Match（304）；寫法同 plan-art 的 worker/index.ts。
 
 interface R2ObjectLike {
@@ -23,9 +23,7 @@ interface Env {
 }
 
 // 網站路徑 → R2 key（規則：<站名>/<路徑去掉開頭 />）。新增大檔時兩邊都要加，並同步 wrangler.jsonc 的 run_worker_first
-const BIG_FILES: Record<string, string> = {
-  "/models/stairlight.glb": "quiet-places/models/stairlight.glb",
-};
+const BIG_FILES: Record<string, string> = {};
 
 // R2 物件的 content-type 不一定可靠，一律依副檔名覆寫
 const CONTENT_TYPES: Record<string, string> = {

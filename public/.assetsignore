@@ -1,3 +1,2 @@
 # wrangler 部署時略過的檔案：Workers 靜態資產單檔上限 25MiB（26,214,400 bytes）
-# stairlight.glb 為 29,866,288 bytes，改由 worker/index.ts 從 R2 bucket site-assets 提供（key quiet-places/models/stairlight.glb；上傳 npm run r2:upload）
-models/stairlight.glb
+# stairlight.glb 經內嵌貼圖 WebP 壓縮後為 ~9.4 MiB，已低於 25MiB 上限，直接由靜態資產提供；未來若有超過 25MiB 的大檔再列於此並走 R2。
