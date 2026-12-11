@@ -400,6 +400,7 @@ export async function prepareLastArcade() {
         }
       },
       moonDefaults: moon.defaults, setMoon(settings) {moon.setSettings(settings);},
+      pointerRay(ray, tap) {biology.pointerRay(ray, tap);},
       disturb() {biology.disturb();}, resetWater() {},
       dispose() {
         if (disposed) return; disposed = true;
