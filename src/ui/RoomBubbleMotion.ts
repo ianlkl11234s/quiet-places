@@ -311,9 +311,15 @@ export function createRoomBubbleMotionController(root:HTMLElement,buttons:readon
   let model=createBubbleMotionModel([],seed),raf=0,last=0,accumulator=0,isRunning=false,isReduced=reduced,filmFrame=0;
   const pointer:BubblePointer={x:0,y:0,vx:0,vy:0,active:false,pressed:false};
   let pointerX=0,pointerY=0,pointerTime=0;
+  let cachedRect={left:0,top:0,width:0,height:0};
+  const refreshRect=()=>{const r=root.getBoundingClientRect();cachedRect={left:r.left,top:r.top,width:r.width,height:r.height};return cachedRect;};
+  const onResize=()=>{if(isRunning)refreshRect();};
+  window.addEventListener('resize',onResize,{passive:true});
   const updatePointer=(event:PointerEvent)=>{
     if(event.pointerType==='touch')return;
-    const rect=root.getBoundingClientRect(),now=performance.now(),x=(event.clientX-rect.left)/rect.width,y=(event.clientY-rect.top)/rect.height;
+    const rect=cachedRect.width>0&&cachedRect.height>0?cachedRect:refreshRect();
+    if(rect.width<=0||rect.height<=0)return;
+    const now=performance.now(),x=(event.clientX-rect.left)/rect.width,y=(event.clientY-rect.top)/rect.height;
     if(pointer.active&&pointerTime){
       const elapsed=Math.max(.016,(now-pointerTime)/1000),rawX=clamp((x-pointerX)/elapsed,-.45,.45),rawY=clamp((y-pointerY)/elapsed,-.45,.45);
       pointer.vx+=(rawX-pointer.vx)*.32;pointer.vy+=(rawY-pointer.vy)*.32;
@@ -332,7 +338,7 @@ export function createRoomBubbleMotionController(root:HTMLElement,buttons:readon
     button.style.setProperty('--bubble-opacity','.88');
   });
   const render=()=>{
-    const rect=root.getBoundingClientRect(),mobile=rect.width<=760;
+    const rect=cachedRect.width>0&&cachedRect.height>0?cachedRect:refreshRect(),mobile=rect.width<=760;
     for(const body of model.bodies){
       const button=byId.get(body.id);if(!button)continue;
       const pose=bubblePresentation(body),mobileFactor=mobile&&!pose.arriving ? .16 : 1;
@@ -353,11 +359,12 @@ export function createRoomBubbleMotionController(root:HTMLElement,buttons:readon
     render();raf=requestAnimationFrame(frame);
   };
   const controller:RoomBubbleMotionController={
-    setAnchors(anchors){model=createBubbleMotionModel(anchors,seed);last=0;accumulator=0;filmFrame=0;resetPresentation();render();},
+    setAnchors(anchors){model=createBubbleMotionModel(anchors,seed);last=0;accumulator=0;filmFrame=0;refreshRect();resetPresentation();render();},
     setReduced(value){isReduced=value;if(value){controller.stop();settleBubbleArrival(model);render();}},
     startArrival(){
+      refreshRect();
       if(isReduced){settleBubbleArrival(model);render();return;}
-      const rootRect=root.getBoundingClientRect(),offsets=new Map<string,{x:number;y:number}>();
+      const rootRect=cachedRect,offsets=new Map<string,{x:number;y:number}>();
       for(const body of model.bodies){
         const button=byId.get(body.id),rect=button?.getBoundingClientRect();
         const targetY=rect&&rootRect.height>0?(rect.top+rect.height/2-rootRect.top)/rootRect.height:body.anchorY;
@@ -366,9 +373,9 @@ export function createRoomBubbleMotionController(root:HTMLElement,buttons:readon
       }
       startBubbleArrival(model,offsets);last=0;accumulator=0;render();controller.start();
     },
-    start(){if(isRunning||isReduced)return;isRunning=true;last=0;raf=requestAnimationFrame(frame);},
+    start(){if(isRunning||isReduced)return;refreshRect();isRunning=true;last=0;raf=requestAnimationFrame(frame);},
     stop(){isRunning=false;if(raf)cancelAnimationFrame(raf);raf=0;last=0;accumulator=0;},
-    dispose(){controller.stop();root.removeEventListener('pointermove',updatePointer);root.removeEventListener('pointerdown',updatePointer);root.removeEventListener('pointerup',updatePointer);root.removeEventListener('pointerleave',clearPointer);root.removeEventListener('pointercancel',clearPointer);resetPresentation();},
+    dispose(){controller.stop();window.removeEventListener('resize',onResize);root.removeEventListener('pointermove',updatePointer);root.removeEventListener('pointerdown',updatePointer);root.removeEventListener('pointerup',updatePointer);root.removeEventListener('pointerleave',clearPointer);root.removeEventListener('pointercancel',clearPointer);resetPresentation();},
   };
   return controller;
 }

@@ -318,7 +318,7 @@ async function start(){
  function setPanel(open:boolean,target=panel,roomView:RoomBrowserView='choosing'){
   const previous=activeToggle;
   for(const entry of panels){const visible=open&&entry.panel===target;entry.panel.hidden=!visible;entry.toggle.setAttribute('aria-expanded',String(visible));if(visible)activeToggle=entry.toggle;}
-  const roomBrowserVisible=open&&target===roomsPanel;roomBrowserInert(roomBrowserVisible);document.body.classList.toggle('room-browser-open',roomBrowserVisible);if(roomBrowserVisible)setRoomBrowserView(roomView);else{roomsPanel.removeAttribute('data-view');exploreRooms.setAttribute('aria-expanded','false');bubbleMotion.stop();}
+  const roomBrowserVisible=open&&target===roomsPanel;roomBrowserInert(roomBrowserVisible);document.body.classList.toggle('room-browser-open',roomBrowserVisible);if(roomBrowserVisible){setRoomBrowserView(roomView);if(hasPaintedCurrentPlace&&raf){cancelAnimationFrame(raf);raf=0;}}else{roomsPanel.removeAttribute('data-view');exploreRooms.setAttribute('aria-expanded','false');bubbleMotion.stop();requestRender();}
   document.body.classList.remove('resting');
   if(open)(target===roomsPanel?(roomView==='landing'?el<HTMLButtonElement>('stay-room'):target.querySelector<HTMLButtonElement>('[aria-current="location"]')):target.querySelector<HTMLButtonElement>('button'))?.focus();else{activeToggle=undefined;previous?.focus();}
  }
@@ -393,9 +393,12 @@ async function start(){
  function closeGallery(){gallery.hidden=true;galleryInert(false);audio.visibility(document.hidden);music.visibility(document.hidden);requestRender();el('export-series').focus();}
  el('close-gallery').addEventListener('click',closeGallery);
  document.addEventListener('keydown',event=>{if(gallery.hidden)return;if(event.key==='Escape')closeGallery();if(event.key==='Tab'){const links=Array.from(gallery.querySelectorAll<HTMLElement>('a[href],button'));const first=links[0],last=links[links.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}}});
- let dirtyUntil=0,rendering=false;
- function requestRender(){
-  dirtyUntil=performance.now()+650;
+ let dirtyUntil=0,rendering=false,hasPaintedCurrentPlace=false;
+ function requestRender(forceSingle?:boolean){
+  const force=forceSingle===true;
+  const browserOpen=!roomsPanel.hidden;
+  if(browserOpen&&hasPaintedCurrentPlace&&!force&&!switching)return;
+  if(!browserOpen)dirtyUntil=performance.now()+650;
   if(!raf&&!rendering&&!exporting&&gallery.hidden&&!document.hidden&&!lost){last=performance.now();lastPresented=last;raf=requestAnimationFrame(frame);}
  }
  // Paused scenes redraw only after input; a short tail lets orbit damping settle.
@@ -408,13 +411,13 @@ async function start(){
   }
   requestRender();
  });
- document.addEventListener('input',requestRender);
- document.addEventListener('click',requestRender);
+ document.addEventListener('input',()=>requestRender());
+ document.addEventListener('click',()=>requestRender());
  function resize(){
   updateAntialiasing();
   camera.aspect=innerWidth/innerHeight;camera.fov=placeFov();camera.updateProjectionMatrix();updateOrbitLimits();controls.update();
   renderer.setPixelRatio(pixelRatioCap());composer.setPixelRatio(pixelRatioCap());
-  renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight);requestRender();
+  renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight);requestRender(true);
  }
  window.addEventListener('resize',resize);resize();
  function frame(now:number){
@@ -439,8 +442,8 @@ async function start(){
   const lighting=waterRain?{...state,intensity:state.intensity*.72,warmth:state.warmth*.45}:state;
   const sceneDt=switching?0:sceneClock.advance(dt);
   place.update(sceneDt,sceneClock.elapsed,{...lighting,beamStrength,rain:sceneRain?preferences.rainIntensity:0,heavyRain:afterlightHeavyRain,lowQuality:preferences.quality==='low'});
-  controls.enableDamping=!reduce.matches;controls.update();composer.render();rendering=false;
-  if(!paused||timeTravel||now<dirtyUntil)raf=requestAnimationFrame(frame);
+  controls.enableDamping=!reduce.matches;controls.update();composer.render();hasPaintedCurrentPlace=true;rendering=false;
+  if((!paused&&roomsPanel.hidden)||timeTravel||now<dirtyUntil)raf=requestAnimationFrame(frame);
  }
  const exportButton=el<HTMLButtonElement>('export-series');
  const exportCount=places.filter(place=>place.id!=='waterlight').length*moments.length;
@@ -496,6 +499,18 @@ async function start(){
  renderer.domElement.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;cancelAnimationFrame(raf);status.hidden=false;status.textContent='繪圖連線暫時中斷，請重新整理此頁。'});
  window.addEventListener('pagehide',(event)=>{if(event.persisted)return;cancelAnimationFrame(raf);bubbleMotion.dispose();sceneClock.dispose();void audio.dispose();music.dispose();imageUrls.forEach(url=>URL.revokeObjectURL(url));place.dispose();controls.dispose();composer.dispose();renderer.dispose()},{once:true});
  updateLabels();wake();status.hidden=true;requestRender();
+ // Pre-render a tiny static grain tile once instead of compositing a live SVG feTurbulence filter over WebGL.
+ (()=>{
+  const grainEl=document.querySelector<HTMLElement>('.grain');
+  if(!grainEl)return;
+  const c=document.createElement('canvas');c.width=128;c.height=128;
+  const ctx=c.getContext('2d');if(!ctx)return;
+  const img=ctx.createImageData(128,128),d=img.data;
+  let s=20260927;
+  for(let i=0;i<d.length;i+=4){s=(Math.imul(s,1664525)+1013904223)>>>0;const v=s>>>24;d[i]=d[i+1]=d[i+2]=v;d[i+3]=180;}
+  ctx.putImageData(img,0,0);
+  grainEl.style.backgroundImage=`url(${c.toDataURL('image/png')})`;
+ })();
  const showRoomEntry=!linkedPlace&&(()=>{try{if(sessionStorage.getItem(ROOM_ENTRY_SESSION_KEY))return false;sessionStorage.setItem(ROOM_ENTRY_SESSION_KEY,'1');return true;}catch{return !hadStoredPreference;}})();
  if(showRoomEntry)requestAnimationFrame(()=>setPanel(true,roomsPanel,'landing'));
 }
