@@ -35,10 +35,14 @@ function sectionAt(s:number){
   const interpolate=(column:1|2|3)=>Math.max(0,catmull(at(-1)[column],at(0)[column],at(1)[column],at(2)[column],t));
   return {a:interpolate(1),b:interpolate(2),n:clamp(interpolate(3),2,3.4)};
 }
-function surfaceAt(s:number,angle:number,length:number,phase:number,amplitude:number,glide:number){
+type SurfaceSample = {point:THREE.Vector3; normal:THREE.Vector3; rotation:number};
+function surfaceAtInto(s:number,angle:number,length:number,phase:number,amplitude:number,glide:number,out:SurfaceSample){
   const section=sectionAt(s),a=section.a*length/9,b=section.b*length/9,[x,y]=superellipse(angle,a,b,section.n),wave=waveAt(s,length,phase,amplitude,glide);
   const nx=Math.sign(x||1)*section.n/a*Math.pow(Math.abs(x/a),section.n-1),ny=Math.sign(y||1)*section.n/b*Math.pow(Math.abs(y/b),section.n-1);
-  return {point:new THREE.Vector3(x+wave.x,y,length*.5-s*length),normal:new THREE.Vector3(nx,ny,0).normalize(),rotation:wave.rotation};
+  out.point.set(x+wave.x,y,length*.5-s*length);
+  out.normal.set(nx,ny,0).normalize();
+  out.rotation=wave.rotation;
+  return out;
 }
 function colourAt(s:number,angle:number,seed:number){
   const belly=clamp((-Math.sin(angle)-.12)/.72,0,1);
@@ -140,7 +144,8 @@ export function createWhaleSharkModel(length:number,seed:number):WhaleSharkModel
   const close=new THREE.Group();close.name='whale-shark-anatomy-lod0';close.add(detailed.mesh);lod.addLevel(close,0);
   const midGroup=new THREE.Group();midGroup.name='whale-shark-anatomy-lod1';midGroup.add(mid.mesh);lod.addLevel(midGroup,28);
   const farGroup=new THREE.Group();farGroup.name='whale-shark-anatomy-lod2';farGroup.add(far.mesh);lod.addLevel(farGroup,60);
-  const dynamic=[detailed,mid,far];const anchors:Anchor[]=[];const surfaceAnchors:SurfaceAnchor[]=[];const gillTraces:GillTrace[]=[];
+  const dynamic=[{item:detailed,level:close,lastPhase:NaN,lastAmp:NaN,lastGlide:NaN},{item:mid,level:midGroup,lastPhase:NaN,lastAmp:NaN,lastGlide:NaN},{item:far,level:farGroup,lastPhase:NaN,lastAmp:NaN,lastGlide:NaN}];
+  const anchors:Anchor[]=[];const surfaceAnchors:SurfaceAnchor[]=[];const gillTraces:GillTrace[]=[];
   const attach=(parent:THREE.Object3D,object:THREE.Object3D,s:number,side?:number)=>{object.position.z=safeLength*.5-s*safeLength;anchors.push({object,s,side});parent.add(object);return object;};
   // Broad pectorals, two unequal dorsal fins, then a rigid semi-lunate caudal fin.
   const addFins=(parent:THREE.Object3D,suffix:string)=>{
@@ -159,36 +164,84 @@ export function createWhaleSharkModel(length:number,seed:number):WhaleSharkModel
     }
   }
   const ridges=[ridgeMesh(0,ridgeSkin),ridgeMesh(-1,ridgeSkin),ridgeMesh(1,ridgeSkin)];ridges.forEach(item=>close.add(item.mesh));
-  let disposed=false;
+  let disposed=false,curPhase=0,curAmp=1,curGlide=0,closePhase=NaN,closeAmp=NaN,closeGlide=NaN;
+  const sCenter:SurfaceSample={point:new THREE.Vector3(),normal:new THREE.Vector3(),rotation:0};
+  const sLeft:SurfaceSample={point:new THREE.Vector3(),normal:new THREE.Vector3(),rotation:0};
+  const sRight:SurfaceSample={point:new THREE.Vector3(),normal:new THREE.Vector3(),rotation:0};
+  const tmpGillPt=new THREE.Vector3(),forwardZ=new THREE.Vector3(0,0,1);
   const updateRidges=(phase:number,amplitude:number,glide:number)=>ridges.forEach(({geometry,offset,count})=>{
     const position=geometry.getAttribute('position') as THREE.BufferAttribute;
+    const height=safeLength*.006,base=safeLength*.003;
     for(let i=0;i<count;i++){
-      const s=.13+i/(count-1)*.61,angle=Math.PI/2+offset*.34,centre=surfaceAt(s,angle,safeLength,phase,amplitude,glide),left=surfaceAt(s,angle-.018,safeLength,phase,amplitude,glide),right=surfaceAt(s,angle+.018,safeLength,phase,amplitude,glide),height=safeLength*.006,base=safeLength*.003;
-      centre.point.addScaledVector(centre.normal,height);left.point.addScaledVector(left.normal,base);right.point.addScaledVector(right.normal,base);
-      position.setXYZ(i*3,left.point.x,left.point.y,left.point.z);position.setXYZ(i*3+1,centre.point.x,centre.point.y,centre.point.z);position.setXYZ(i*3+2,right.point.x,right.point.y,right.point.z);
+      const s=.13+i/(count-1)*.61,angle=Math.PI/2+offset*.34;
+      surfaceAtInto(s,angle,safeLength,phase,amplitude,glide,sCenter);
+      surfaceAtInto(s,angle-.018,safeLength,phase,amplitude,glide,sLeft);
+      surfaceAtInto(s,angle+.018,safeLength,phase,amplitude,glide,sRight);
+      sCenter.point.addScaledVector(sCenter.normal,height);
+      sLeft.point.addScaledVector(sLeft.normal,base);
+      sRight.point.addScaledVector(sRight.normal,base);
+      position.setXYZ(i*3,sLeft.point.x,sLeft.point.y,sLeft.point.z);
+      position.setXYZ(i*3+1,sCenter.point.x,sCenter.point.y,sCenter.point.z);
+      position.setXYZ(i*3+2,sRight.point.x,sRight.point.y,sRight.point.z);
     }
     position.needsUpdate=true;geometry.computeVertexNormals();geometry.computeBoundingSphere();
   });
   const updateGills=(phase:number,amplitude:number,glide:number)=>{
     let minDistance=Infinity,maxDistance=0;
+    const offset=safeLength*.0015;
     for(const trace of gillTraces){
       const position=trace.geometry.getAttribute('position') as THREE.BufferAttribute;
       for(let i=0;i<9;i++){
         const t=i/8,angle=THREE.MathUtils.lerp(trace.start,trace.end,t),width=.0015;
-        for(const [slot,sectionS] of [[i*2,trace.s-width],[i*2+1,trace.s+width]] as const){
-          const surface=surfaceAt(sectionS,angle,safeLength,phase,amplitude,glide),point=surface.point.addScaledVector(surface.normal,safeLength*.0015);
-          position.setXYZ(slot,point.x,point.y,point.z);const distance=point.distanceTo(surfaceAt(sectionS,angle,safeLength,phase,amplitude,glide).point);minDistance=Math.min(minDistance,distance);maxDistance=Math.max(maxDistance,distance);
+        for(let sideIdx=0;sideIdx<2;sideIdx++){
+          const slot=i*2+sideIdx,sectionS=sideIdx===0?trace.s-width:trace.s+width;
+          surfaceAtInto(sectionS,angle,safeLength,phase,amplitude,glide,sCenter);
+          tmpGillPt.copy(sCenter.point).addScaledVector(sCenter.normal,offset);
+          position.setXYZ(slot,tmpGillPt.x,tmpGillPt.y,tmpGillPt.z);
+          const distance=tmpGillPt.distanceTo(sCenter.point);
+          if(distance<minDistance)minDistance=distance;
+          if(distance>maxDistance)maxDistance=distance;
         }
       }
       position.needsUpdate=true;trace.geometry.computeVertexNormals();trace.geometry.computeBoundingSphere();
     }
     root.userData.gillSurfaceDistance={min:minDistance,max:maxDistance,samples:gillTraces.length*18};
   };
+  const syncCloseExtras=(phase:number,amplitude:number,glide:number)=>{
+    if(closePhase===phase&&closeAmp===amplitude&&closeGlide===glide)return;
+    closePhase=phase;closeAmp=amplitude;closeGlide=glide;
+    updateRidges(phase,amplitude,glide);updateGills(phase,amplitude,glide);
+    for(const {object,s,angle,offset} of surfaceAnchors){
+      surfaceAtInto(s,angle,safeLength,phase,amplitude,glide,sCenter);
+      object.position.copy(sCenter.point).addScaledVector(sCenter.normal,offset);
+      object.quaternion.setFromUnitVectors(forwardZ,sCenter.normal);
+      object.rotateY(sCenter.rotation);
+    }
+  };
+  for(const entry of dynamic){
+    entry.item.mesh.onBeforeRender=()=>{
+      if(disposed)return;
+      if(entry.lastPhase!==curPhase||entry.lastAmp!==curAmp||entry.lastGlide!==curGlide){
+        entry.lastPhase=curPhase;entry.lastAmp=curAmp;entry.lastGlide=curGlide;
+        deformBody(entry.item,safeLength,curPhase,curAmp,curGlide);
+      }
+      if(entry.level===close)syncCloseExtras(curPhase,curAmp,curGlide);
+    };
+  }
   return {root,update(pose){
-    if(disposed)return;const phase=Number.isFinite(pose.phase)?pose.phase:0,amplitude=clamp(Number.isFinite(pose.amplitude)?pose.amplitude:1,0,2),glide=clamp(Number.isFinite(pose.glide)?pose.glide:0,0,1);
-    dynamic.forEach(item=>deformBody(item,safeLength,phase,amplitude,glide));updateRidges(phase,amplitude,glide);updateGills(phase,amplitude,glide);
-    anchors.forEach(({object,s,side})=>{const point=waveAt(s,safeLength,phase,amplitude,glide);object.position.x=point.x;object.rotation.y=point.rotation;if(side!==undefined)object.rotation.z=side*(.055+.025*Math.sin(phase*.5));});
-    surfaceAnchors.forEach(({object,s,angle,offset})=>{const surface=surfaceAt(s,angle,safeLength,phase,amplitude,glide);object.position.copy(surface.point).addScaledVector(surface.normal,offset);object.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),surface.normal);object.rotateY(surface.rotation);});
-    root.userData.pose={phase,amplitude,glide};root.updateMatrixWorld(true);
+    if(disposed)return;
+    curPhase=Number.isFinite(pose.phase)?pose.phase:0;
+    curAmp=clamp(Number.isFinite(pose.amplitude)?pose.amplitude:1,0,2);
+    curGlide=clamp(Number.isFinite(pose.glide)?pose.glide:0,0,1);
+    for(const entry of dynamic){
+      if(!entry.level.visible)continue;
+      if(entry.lastPhase!==curPhase||entry.lastAmp!==curAmp||entry.lastGlide!==curGlide){
+        entry.lastPhase=curPhase;entry.lastAmp=curAmp;entry.lastGlide=curGlide;
+        deformBody(entry.item,safeLength,curPhase,curAmp,curGlide);
+      }
+    }
+    if(close.visible)syncCloseExtras(curPhase,curAmp,curGlide);
+    anchors.forEach(({object,s,side})=>{const point=waveAt(s,safeLength,curPhase,curAmp,curGlide);object.position.x=point.x;object.rotation.y=point.rotation;if(side!==undefined)object.rotation.z=side*(.055+.025*Math.sin(curPhase*.5));});
+    root.userData.pose={phase:curPhase,amplitude:curAmp,glide:curGlide};root.updateMatrixWorld(true);
   },dispose(){if(disposed)return;disposed=true;disposeObject(root);}};
 }

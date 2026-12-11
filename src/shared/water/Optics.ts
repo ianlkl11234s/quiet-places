@@ -11,8 +11,21 @@ const waves = [
 
 export function sampleOceanWave(x:number,z:number,time:number){
   let height=0,dx=0,dz=0;
-  for(const [a,kx,kz,w,phase] of waves){const p=kx*x+kz*z+w*time+phase;const d=a*Math.cos(p);height+=a*Math.sin(p);dx+=d*kx;dz+=d*kz;}
+  for(let i=0;i<waves.length;i++){const w=waves[i],p=w[1]*x+w[2]*z+w[3]*time+w[4],d=w[0]*Math.cos(p);height+=w[0]*Math.sin(p);dx+=d*w[1];dz+=d*w[2];}
   return {height,dx,dz};
+}
+
+export function sampleOceanWaveHeight(x:number,z:number,time:number){
+  let height=0;
+  for(let i=0;i<waves.length;i++){const w=waves[i];height+=w[0]*Math.sin(w[1]*x+w[2]*z+w[3]*time+w[4]);}
+  return height;
+}
+
+export function sampleOceanWaveInto(x:number,z:number,time:number,out:{height:number;dx:number;dz:number}){
+  let height=0,dx=0,dz=0;
+  for(let i=0;i<waves.length;i++){const w=waves[i],p=w[1]*x+w[2]*z+w[3]*time+w[4],d=w[0]*Math.cos(p);height+=w[0]*Math.sin(p);dx+=d*w[1];dz+=d*w[2];}
+  out.height=height;out.dx=dx;out.dz=dz;
+  return out;
 }
 
 const f=(v:number)=>Number.isInteger(v)?`${v}.0`:String(v);
