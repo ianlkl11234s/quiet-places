@@ -71,3 +71,4 @@
 
 ## 歷史與實驗
 - 2026-11-18：開場。照片 EXIF 時間為當地 14:25；光向以照片判讀為準，不以航線方位推算。
+- 2026-12-11（分支 `perf/crossing-and-assets`）：零畫質損失效能優化——天空球改遠平面深度＋`renderOrder=10` 恢復 early-Z；4096² 主光陰影改光向變更時才重繪（沙丁魚不投影、鯨鯊在 14–30 m 陰影視錐外）；海面 shader 加船尾浪範圍與零權重圖層早退；`Life.ts` 消除每步 `Vector3` 堆積配置；`whale-shark/revision2.ts` 改僅變形可見 LOD；PMREM 重建不再無條件設 `needsUpdate=true`。本機 1600×900 實測 `gpu.p50` `12.9 → 11.4 ms`、`cpu.p95` `7.5 → 5.6 ms`，`crossing-layout`／`crossing-life` 15 項測試全數通過。詳見 `docs/production/RENDER_PERFORMANCE.md`。

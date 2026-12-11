@@ -91,4 +91,39 @@
 
 - 選房選單暫停驗證（`afterlight`）：開啟 `#rooms-panel` 後 1.2 秒內背景 3D 繪製幀數增量為 `0`；關閉後 1 秒內恢復繪製 `29` 幀。
 - 9 場景載入與前後視覺比對皆為 0 console／page／WebGL error。
-- 狀態：**本機驗證與使用者預覽確認完成**（使用者於 2026-12-11 看過本機預覽後確認「目前蠻好的，可以發 PR 與 merge push」；尚未驗證手機／Safari／Windows 實機與正式部署結果）。量測踩坑補充：切勿在未等過渡完成時點擊 `[data-moment="noon"]`（自 `14:00` 觸發 5.7 秒跨夜時間旅行，會混入 23:00 夜燈與 PMREM 重建）。
+- 狀態：**本機驗證與使用者預覽確認完成**（使用者於 2026-12-11 看過本機預覽後確認「目前蠻好的，可以發 PR 與 merge push」，已透過 PR #30 合併至 `main` `ba2feab`；尚未驗證手機／Safari／Windows 實機與正式部署結果）。量測踩坑補充：切勿在未等過渡完成時點擊 `[data-moment="noon"]`（自 `14:00` 觸發 5.7 秒跨夜時間旅行，會混入 23:00 夜燈與 PMREM 重建）。
+
+---
+
+## 2026-12-11（第二輪）：`crossing` 效能優化＋EXR 無損壓縮與 GLB 內嵌貼圖 WebP 化（分支 `perf/crossing-and-assets`）
+
+起因：第一輪合併後使用者詢問下一步優化空間，並核准執行高 CP 值、幾乎零畫質影響的兩大方向：① 新併入的 `crossing` 場景除重工；② 大型 EXR／GLB 資產壓縮（不動 `afterlight` Studio 雜湊鎖定資產與任何幾何緩衝）。
+
+### 實作清單（分段 commit）
+
+| 項目 | 改動 | 位置 |
+|---|---|---|
+| `crossing` GPU／CPU 除重工 | 天空球改遠平面深度（`pos.xyww`、`LessEqualDepth`、`renderOrder=10`）恢復硬體 early-Z；4096² 主太陽光陰影改靜態快取（僅在光向變化時重繪，沙丁魚不投影、鯨鯊在 14–30 m 陰影視錐外）；海面 shader 加船尾浪範圍早退（跳過 4× `fbm`）、距離權重為 0 的法線／閃光層早退與常數旋轉矩陣；`Life.ts` 消除每步 ~5,000+ 個 `Vector3` 配置；`whale-shark/revision2.ts` 改僅變形可見 LOD 並補 `onBeforeRender` 追趕；PMREM 更新非空貼圖時不再觸發 `needsUpdate` 重編 shader | `src/places/crossing/index.ts`、`src/places/crossing/Sea.ts`、`src/places/crossing/Life.ts`、`src/creatures/whale-shark/revision2.ts` |
+| EXR 100% 無損 ZIP 壓縮 | 將未壓縮（`NO_COMPRESSION`）的 OpenEXR 光照貼圖轉為標準 16-scanline `ZIP_COMPRESSION`（並以 Three.js `EXRLoader.parse()` 逐位元驗證 0 差異）；保留 `afterlight/room-indirect.exr` 不動以維持 Studio 基準雜湊 | `public/textures/stairlight-rear/room-indirect.exr`、`public/textures/stairlight/room-indirect.exr`、`public/textures/leaflight/room-indirect.exr` |
+| GLB 內嵌 PNG 轉 `EXT_texture_webp` | 以 `cwebp` 將 GLB 內嵌 PNG 轉為 glTF 2.0 `EXT_texture_webp`：normal 與 metallic-roughness 採 100% 無損（`-lossless -z 9`），albedo 採高品質 WebP（`-q 95 -m 6`）；所有幾何與 accessor 位元組完全不動。同步更新 `stairlight*.metadata.json` SHA-256，因 `stairlight.glb` 降至 9.43 MB（低於 Cloudflare Workers 25 MiB 上限），將其自 `public/.assetsignore`、`wrangler.jsonc` `run_worker_first` 與 `worker/index.ts` `BIG_FILES` 移除改由靜態資產直接提供 | `public/models/stairlight-rear.glb`、`public/models/stairlight.glb`、`public/models/last-arcade.glb`、`public/models/stairlight*.metadata.json`、`public/.assetsignore`、`wrangler.jsonc`、`worker/index.ts` |
+
+### 資產體積與本機實測結果（1600×900 視窗，Chrome 本機靜態預覽，0 console／page／WebGL error）
+
+#### 資產體積縮減（合計 124.97 MB → 52.80 MB，共省 72.17 MB／-57.7%）
+
+| 檔案 | 壓縮前 | 壓縮後 | 降幅 | 性質 |
+|---|---:|---:|---:|---|
+| `public/models/stairlight-rear.glb` | 24.84 MB | 9.24 MB | **-62.8%** | normal/roughness 無損 WebP，albedo q95 WebP |
+| `public/textures/stairlight-rear/room-indirect.exr` | 24.03 MB | 8.55 MB | **-64.4%** | OpenEXR ZIP，100% 位元一致無損 |
+| `public/models/stairlight.glb` | 28.48 MB | 9.43 MB | **-66.9%** | normal/roughness 無損 WebP，albedo q95 WebP（低於 Workers 25 MiB 上限） |
+| `public/textures/stairlight/room-indirect.exr` | 24.03 MB | 8.82 MB | **-63.3%** | OpenEXR ZIP，100% 位元一致無損 |
+| `public/models/last-arcade.glb` | 22.08 MB | 16.03 MB | **-27.4%** | 57 張內嵌貼圖（data 無損／albedo q95 WebP），幾何位元不動 |
+| `public/textures/leaflight/room-indirect.exr` | 1.51 MB | 0.73 MB | **-51.3%** | OpenEXR ZIP，100% 位元一致無損 |
+
+#### 瀏覽器 A/B 實測（本機靜態伺服器 4175 vs 4176，1600×900）
+
+- **`crossing`（穩態 14:00）**：`gpu.p50` `12.9 → 11.4 ms`（**-11.6%**），`cpu.p50` `3.5 → 3.2 ms`、`cpu.p95` `7.5 → 5.6 ms`（**-25.3%**）；畫面、4K 椅面陰影、天空積雲、船尾白浪與魚群／鯨鯊皆與基準一致。
+- **`stairlight`（預設後窗）**：即使在本機零延遲網路下，就緒時間 `readyMs` `2044 → 1068 ms`（**-47.7%**，首幀 `1939 → 965 ms`），傳輸總量 `51.25 → 18.66 MB`（**-63.6%**）；側窗 `?window=side` 亦正常載入（`readyMs 1047 ms`，`19.13 MB`）。
+- **`last-arcade`**：`last-arcade.glb` 傳輸 `23.15 → 16.81 MB`（**-27.4%**），`readyMs` `817 → 782 ms`，57 張 WebP 貼圖全數正確顯示。
+- **`leaflight`**：ZIP 壓縮 `room-indirect.exr`（`770 KB`）正常解碼渲染（`readyMs 379 ms`）。
+- 狀態：**本機驗證完成**（`npm run check:project`、`npm run build`、`crossing-layout`／`crossing-life`／`last-arcade` 測試與 Chrome A/B 實測均通過；尚未經過使用者預覽確認、實機行動端／Safari／Windows 測試與正式部署）。
