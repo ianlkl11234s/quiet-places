@@ -29,7 +29,8 @@ export function createHallMaterials(){
  floor.name='snowhall-worn-matte-mineral-floor';
  const frame=new THREE.MeshStandardMaterial({color:'#3a3d3e',roughness:.78,metalness:.18});frame.name='snowhall-dark-painted-frame';
  const snow=new THREE.MeshStandardMaterial({color:'#edf1f2',roughness:.96,metalness:0});snow.name='snowhall-window-sill-snow';
- const glass=new THREE.MeshPhysicalMaterial({color:'#d8e1e6',roughness:.55,metalness:0,transmission:.32,opacity:.18,transparent:true,depthWrite:false,ior:1.45,thickness:.008});
+ // Plain frosted transparency avoids Three.js's full-scene transmission pre-pass for this small far pane.
+ const glass=new THREE.MeshPhysicalMaterial({color:'#d8e1e6',roughness:.55,metalness:0,opacity:.18,transparent:true,depthWrite:false,ior:1.45});
  glass.name='snowhall-cold-window-glass';
  return {plaster,floor,frame,snow,glass,dispose(){
   plasterMap.texture.dispose();plasterMap.bump.dispose();floorMap.texture.dispose();floorMap.bump.dispose();
