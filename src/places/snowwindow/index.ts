@@ -15,6 +15,8 @@ export async function prepareSnowwindow():Promise<PlaceFactory>{
  const factory:PlaceFactory=(scene,renderer)=>{
   const root=new THREE.Group();root.name='snowwindow-room';scene.add(root);
   const oldShadow={enabled:renderer.shadowMap.enabled,type:renderer.shadowMap.type};
+  const oldTransmissionScale=renderer.transmissionResolutionScale;
+  if(typeof oldTransmissionScale==='number')renderer.transmissionResolutionScale=.5;
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   const plaster=createPlasterMaterial(),oak=createOakMaterial();
   const frame=new THREE.MeshStandardMaterial({color:'#202527',roughness:.82,metalness:.15});
@@ -65,8 +67,9 @@ export async function prepareSnowwindow():Promise<PlaceFactory>{
     falling.update(elapsed,light.visibility,state.lowQuality);curtains.update(elapsed);creatures.update(elapsed,light.visibility);
     // after creatures: the wake rings for this elapsed exist before particles sample them
     marineSnow.update(elapsed,light.visibility,state.lowQuality,renderer.domElement.height);
+    if(typeof renderer.transmissionResolutionScale==='number')renderer.transmissionResolutionScale=.5;
    },
-   disturb(){},resetWater(){},dispose(){if(disposed)return;disposed=true;marineSnow.dispose();creatures.dispose();falling.dispose();curtains.dispose();exterior.dispose();exterior.group.removeFromParent();oak.dispose();plaster.dispose();disposeModelResources(collectModelResources(root),['geometries','materials','textures']);root.removeFromParent();renderer.shadowMap.enabled=oldShadow.enabled;renderer.shadowMap.type=oldShadow.type;if(scene.background===background)scene.background=null;},
+   disturb(){},resetWater(){},dispose(){if(disposed)return;disposed=true;marineSnow.dispose();creatures.dispose();falling.dispose();curtains.dispose();exterior.dispose();exterior.group.removeFromParent();oak.dispose();plaster.dispose();disposeModelResources(collectModelResources(root),['geometries','materials','textures']);root.removeFromParent();renderer.shadowMap.enabled=oldShadow.enabled;renderer.shadowMap.type=oldShadow.type;if(typeof oldTransmissionScale==='number')renderer.transmissionResolutionScale=oldTransmissionScale;if(scene.background===background)scene.background=null;},
   };
  };
  return factory;
