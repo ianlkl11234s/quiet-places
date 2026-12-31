@@ -40,6 +40,14 @@
 
 光和水是美術效果，不是物理模擬。動物的樣子也經過簡化。
 
+## 怎麼做到的
+
+- **海浪和光用同一條公式。** 在「海光之室」，程式追蹤陽光穿過起伏的海浪和窗戶，依水的折射改變方向，再記下它落在地板和牆上的位置，所以光會跟著海一起動。見 [`Optics.ts`](src/shared/water/Optics.ts) 和 [`PhotonMap.ts`](src/places/oceanlight/PhotonMap.ts)。
+- **漣漪在顯示卡上計算。** 「水光之間」的水面是 128 × 128 個點，每 1/120 秒推進一步。見 [`WaterSimulation.ts`](src/systems/WaterSimulation.ts)。
+- **室內的柔光是先畫好的。** 光在房間裡來回反射，算起來很慢，所以先用 Blender 算一次、存成圖片，瀏覽器只需要加上直射的陽光。見 [`leaflight`](src/places/leaflight/index.ts)。
+- **魚只看身邊的同伴。** 魚群裡的每條魚只對最近的七個鄰居做出反應，而不是看整群。見 [`schooling`](src/systems/schooling/candidates.ts)。
+- **一次只載入一個房間。** 打開房間時，才會下載它的程式和模型。見 [`catalog.ts`](src/places/catalog.ts)。
+
 ## 在自己的電腦執行
 
 你需要 [Node.js](https://nodejs.org) 22.12 以上版本。檔案包含 3D 模型和聲音，下載量較大。

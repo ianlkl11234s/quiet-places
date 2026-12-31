@@ -40,6 +40,14 @@ The interface is mostly in Chinese. It works best on a computer with a good grap
 
 The light and water are artistic effects, not a physics simulation. The animals are simplified too.
 
+## How it works
+
+- **Waves and light share one formula.** In the sea-light room, the program follows sunlight through the moving waves and the window, bends it as real water would, and marks where it lands on the floor and walls. That is why the light moves with the sea. See [`Optics.ts`](src/shared/water/Optics.ts) and [`PhotonMap.ts`](src/places/oceanlight/PhotonMap.ts).
+- **Ripples run on the graphics card.** In the water-and-light room, the surface is a grid of 128 by 128 points, updated in steps of 1/120 of a second. See [`WaterSimulation.ts`](src/systems/WaterSimulation.ts).
+- **Soft indoor light is painted in advance.** Light that bounces around a room is slow to calculate, so Blender does it once and saves the result as a picture. The browser adds only the direct sun. See [`leaflight`](src/places/leaflight/index.ts).
+- **Fish watch their neighbors.** In the schools, each fish reacts to its seven nearest neighbors, not to the whole group. See [`schooling`](src/systems/schooling/candidates.ts).
+- **Rooms load one at a time.** The code and models for a room are fetched only when you open it. See [`catalog.ts`](src/places/catalog.ts).
+
 ## Run it on your computer
 
 You need [Node.js](https://nodejs.org) 22.12 or later. The download is large because it includes 3D models and sound.
