@@ -65,7 +65,7 @@ npm run dev
 
 ## 授權
 
-這個 repo 目前還沒有授權條款。你可以閱讀程式碼；如果想拿去使用，請[先詢問](https://github.com/ianlkl11234s/quiet-places/issues)。請不要使用裡面的音樂。
+這個 repo 目前還沒有授權條款。你可以閱讀程式碼；如果想拿去使用，請[先詢問](https://github.com/ianlkl11234s/quiet-places/issues)。音樂是用付費版 [Suno](https://suno.com/) 製作的，請不要另外拿去使用。
 
 ---
 

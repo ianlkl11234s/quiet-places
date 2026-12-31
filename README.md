@@ -65,7 +65,7 @@ To read how the rooms are made, start with the [technical guide](docs/TECHNICAL.
 
 ## License
 
-This repository doesn't have a license yet. You can read the code, but please [ask first](https://github.com/ianlkl11234s/quiet-places/issues) if you want to reuse it. Please don't reuse the music.
+This repository doesn't have a license yet. You can read the code, but please [ask first](https://github.com/ianlkl11234s/quiet-places/issues) if you want to reuse it. The music was made with a paid [Suno](https://suno.com/) plan. Please don't reuse it.
 
 ---
 
